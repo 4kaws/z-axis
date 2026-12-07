@@ -16,11 +16,13 @@ import (
 	"encoding/xml"
 	"flag"
 	"fmt"
+	"image/png"
 	"io"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -41,17 +43,92 @@ var targets = map[string][2]string{
 
 // The extension's files that go in the package; tests and editor settings
 // don't.
-var include = []string{"package.json", "extension.js", "lib", "media", "README.md"}
+var include = []string{"package.json", "extension.js", "lib", "media", "README.md", "CHANGELOG.md"}
 
+// manifest is what the package needs from package.json.
 type manifest struct {
-	Name        string            `json:"name"`
-	DisplayName string            `json:"displayName"`
-	Description string            `json:"description"`
-	Version     string            `json:"version"`
-	Publisher   string            `json:"publisher"`
-	Engines     map[string]string `json:"engines"`
-	Categories  []string          `json:"categories"`
-	Keywords    []string          `json:"keywords"`
+	Name          string          `json:"name"`
+	DisplayName   string          `json:"displayName"`
+	Description   string          `json:"description"`
+	Version       string          `json:"version"`
+	Publisher     string          `json:"publisher"`
+	Main          string          `json:"main"`
+	Icon          string          `json:"icon"`
+	Pricing       string          `json:"pricing"`
+	Homepage      string          `json:"homepage"`
+	Repository    json.RawMessage `json:"repository"`
+	Bugs          json.RawMessage `json:"bugs"`
+	GalleryBanner struct {
+		Color string `json:"color"`
+		Theme string `json:"theme"`
+	} `json:"galleryBanner"`
+	Engines     map[string]string          `json:"engines"`
+	Categories  []string                   `json:"categories"`
+	Keywords    []string                   `json:"keywords"`
+	Contributes map[string]json.RawMessage `json:"contributes"`
+}
+
+func loadManifest(extDir string) (manifest, error) {
+	var m manifest
+	raw, err := os.ReadFile(filepath.Join(extDir, "package.json"))
+	if err != nil {
+		return m, err
+	}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return m, fmt.Errorf("package.json: %w", err)
+	}
+	return m, nil
+}
+
+var (
+	publisherPattern = regexp.MustCompile(`(?i)^[a-z0-9][a-z0-9-]*$`) // vsce's rule
+	namePattern      = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+	versionPattern   = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
+)
+
+// check catches what the Marketplace would refuse, before anything is built.
+func check(m manifest, extDir string) error {
+	switch {
+	case !publisherPattern.MatchString(m.Publisher):
+		return fmt.Errorf("publisher %q must be the publisher's ID (letters, digits and -), not its display name", m.Publisher)
+	case !namePattern.MatchString(m.Name):
+		return fmt.Errorf("name %q must be lowercase letters, digits and -", m.Name)
+	case !versionPattern.MatchString(m.Version):
+		return fmt.Errorf("version %q must be MAJOR.MINOR.PATCH; the Marketplace takes no pre-release versions", m.Version)
+	case m.Engines["vscode"] == "" || m.Engines["vscode"] == "*":
+		return fmt.Errorf("engines.vscode must name the oldest VS Code it runs on")
+	case m.Icon == "":
+		return fmt.Errorf("an icon is needed: a PNG of at least 128x128")
+	}
+	if !strings.EqualFold(path.Ext(m.Icon), ".png") {
+		return fmt.Errorf("icon %s must be a PNG (the Marketplace refuses SVG)", m.Icon)
+	}
+	f, err := os.Open(filepath.Join(extDir, filepath.FromSlash(m.Icon)))
+	if err != nil {
+		return fmt.Errorf("icon: %w", err)
+	}
+	defer f.Close()
+	cfg, err := png.DecodeConfig(f)
+	if err != nil {
+		return fmt.Errorf("icon %s: %w", m.Icon, err)
+	}
+	if cfg.Width < 128 || cfg.Height < 128 {
+		return fmt.Errorf("icon %s is %dx%d; it must be at least 128x128", m.Icon, cfg.Width, cfg.Height)
+	}
+	return nil
+}
+
+// urlOf reads package.json's repository or bugs field, a string or {"url": ...}.
+func urlOf(raw json.RawMessage) string {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	var o struct {
+		URL string `json:"url"`
+	}
+	json.Unmarshal(raw, &o)
+	return o.URL
 }
 
 func main() {
@@ -93,12 +170,11 @@ func build(root, target, outDir string) (string, error) {
 		return "", fmt.Errorf("unknown target; use one of %s", strings.Join(keys(), ", "))
 	}
 	extDir := filepath.Join(root, "editors", "vscode")
-	raw, err := os.ReadFile(filepath.Join(extDir, "package.json"))
+	m, err := loadManifest(extDir)
 	if err != nil {
 		return "", err
 	}
-	var m manifest
-	if err := json.Unmarshal(raw, &m); err != nil {
+	if err := check(m, extDir); err != nil {
 		return "", fmt.Errorf("package.json: %w", err)
 	}
 
@@ -124,6 +200,9 @@ func build(root, target, outDir string) (string, error) {
 	// Collect the files: path in the package → path on disk.
 	files := map[string]string{"extension/bin/" + exe: bin}
 	for _, name := range include {
+		if _, err := os.Stat(filepath.Join(extDir, name)); os.IsNotExist(err) {
+			continue // optional, like CHANGELOG.md
+		}
 		err := filepath.Walk(filepath.Join(extDir, name), func(p string, info os.FileInfo, err error) error {
 			if err != nil || info.IsDir() {
 				return err
@@ -167,7 +246,7 @@ func write(file string, m manifest, target string, files map[string]string) erro
 		names = append(names, n)
 	}
 	sort.Strings(names)
-	if err := add("extension.vsixmanifest", 0o644, strings.NewReader(vsixManifest(m, target))); err != nil {
+	if err := add("extension.vsixmanifest", 0o644, strings.NewReader(vsixManifest(m, target, files))); err != nil {
 		return err
 	}
 	if err := add("[Content_Types].xml", 0o644, strings.NewReader(contentTypes(names))); err != nil {
@@ -200,44 +279,115 @@ func esc(s string) string {
 	return b.String()
 }
 
-func vsixManifest(m manifest, target string) string {
-	return `<?xml version="1.0" encoding="utf-8"?>
-<PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011" xmlns:d="http://schemas.microsoft.com/developer/vsx-schema-design/2011">
-  <Metadata>
-    <Identity Language="en-US" Id="` + esc(m.Name) + `" Version="` + esc(m.Version) + `" Publisher="` + esc(m.Publisher) + `" TargetPlatform="` + esc(target) + `"/>
-    <DisplayName>` + esc(m.DisplayName) + `</DisplayName>
-    <Description xml:space="preserve">` + esc(m.Description) + `</Description>
-    <Tags>` + esc(strings.Join(m.Keywords, ",")) + `</Tags>
-    <Categories>` + esc(strings.Join(m.Categories, ",")) + `</Categories>
-    <GalleryFlags>Public</GalleryFlags>
-    <Properties>
-      <Property Id="Microsoft.VisualStudio.Code.Engine" Value="` + esc(m.Engines["vscode"]) + `"/>
-      <Property Id="Microsoft.VisualStudio.Code.ExtensionDependencies" Value=""/>
-      <Property Id="Microsoft.VisualStudio.Code.ExtensionPack" Value=""/>
-      <Property Id="Microsoft.VisualStudio.Code.ExtensionKind" Value="workspace"/>
-      <Property Id="Microsoft.VisualStudio.Code.LocalizedLanguages" Value=""/>
-      <Property Id="Microsoft.VisualStudio.Services.GitHubFlavoredMarkdown" Value="true"/>
-      <Property Id="Microsoft.VisualStudio.Services.Content.Pricing" Value="Free"/>
-    </Properties>
-    <License>extension/LICENSE.txt</License>
-  </Metadata>
-  <Installation>
-    <InstallationTarget Id="Microsoft.VisualStudio.Code"/>
-  </Installation>
-  <Dependencies/>
-  <Assets>
-    <Asset Type="Microsoft.VisualStudio.Code.Manifest" Path="extension/package.json" Addressable="true"/>
-    <Asset Type="Microsoft.VisualStudio.Services.Content.Details" Path="extension/README.md" Addressable="true"/>
-    <Asset Type="Microsoft.VisualStudio.Services.Content.License" Path="extension/LICENSE.txt" Addressable="true"/>
-  </Assets>
-</PackageManifest>
-`
+// vsixManifest writes extension.vsixmanifest the way vsce, VS Code's own
+// packaging tool, does: the Marketplace reads the listing from it (name,
+// icon, links, tags, platform). files are the package's files.
+func vsixManifest(m manifest, target string, files map[string]string) string {
+	var b strings.Builder
+	line := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
+	prop := func(id, value string) {
+		line(`      <Property Id="%s" Value="%s"/>`, id, esc(value))
+	}
+	has := func(name string) bool { _, ok := files[name]; return ok }
+
+	// Tags: the keywords, plus the ones vsce derives from what the
+	// extension contributes.
+	var tags []string
+	seen := map[string]bool{}
+	for _, t := range m.Keywords {
+		if !seen[t] {
+			seen[t] = true
+			tags = append(tags, t)
+		}
+	}
+	for _, ct := range [][2]string{{"keybindings", "keybindings"}, {"snippets", "snippet"}} {
+		if _, ok := m.Contributes[ct[0]]; ok && !seen[ct[1]] {
+			tag := ct[1]
+			seen[tag] = true
+			tags = append(tags, tag)
+		}
+	}
+	pricing := m.Pricing
+	if pricing == "" {
+		pricing = "Free"
+	}
+	repo, bugs := urlOf(m.Repository), urlOf(m.Bugs)
+	icon := "extension/" + path.Clean(m.Icon)
+
+	line(`<?xml version="1.0" encoding="utf-8"?>`)
+	line(`<PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011" xmlns:d="http://schemas.microsoft.com/developer/vsx-schema-design/2011">`)
+	line(`  <Metadata>`)
+	line(`    <Identity Language="en-US" Id="%s" Version="%s" Publisher="%s" TargetPlatform="%s"/>`, esc(m.Name), esc(m.Version), esc(m.Publisher), esc(target))
+	line(`    <DisplayName>%s</DisplayName>`, esc(m.DisplayName))
+	line(`    <Description xml:space="preserve">%s</Description>`, esc(m.Description))
+	line(`    <Tags>%s</Tags>`, esc(strings.Join(tags, ",")))
+	line(`    <Categories>%s</Categories>`, esc(strings.Join(m.Categories, ",")))
+	line(`    <GalleryFlags>Public</GalleryFlags>`)
+	line(`    <Properties>`)
+	prop("Microsoft.VisualStudio.Code.Engine", m.Engines["vscode"])
+	prop("Microsoft.VisualStudio.Code.ExtensionDependencies", "")
+	prop("Microsoft.VisualStudio.Code.ExtensionPack", "")
+	prop("Microsoft.VisualStudio.Code.ExtensionKind", "workspace")
+	prop("Microsoft.VisualStudio.Code.LocalizedLanguages", "")
+	prop("Microsoft.VisualStudio.Code.EnabledApiProposals", "")
+	if m.Main != "" {
+		prop("Microsoft.VisualStudio.Code.ExecutesCode", "true")
+	}
+	if repo != "" {
+		prop("Microsoft.VisualStudio.Services.Links.Source", repo)
+		prop("Microsoft.VisualStudio.Services.Links.Getstarted", repo)
+		if strings.Contains(repo, "github.com") {
+			prop("Microsoft.VisualStudio.Services.Links.GitHub", repo)
+		} else {
+			prop("Microsoft.VisualStudio.Services.Links.Repository", repo)
+		}
+	}
+	if bugs != "" {
+		prop("Microsoft.VisualStudio.Services.Links.Support", bugs)
+	}
+	if m.Homepage != "" {
+		prop("Microsoft.VisualStudio.Services.Links.Learn", m.Homepage)
+	}
+	if m.GalleryBanner.Color != "" {
+		prop("Microsoft.VisualStudio.Services.Branding.Color", m.GalleryBanner.Color)
+	}
+	if m.GalleryBanner.Theme != "" {
+		prop("Microsoft.VisualStudio.Services.Branding.Theme", m.GalleryBanner.Theme)
+	}
+	prop("Microsoft.VisualStudio.Services.GitHubFlavoredMarkdown", "true")
+	prop("Microsoft.VisualStudio.Services.Content.Pricing", pricing)
+	line(`    </Properties>`)
+	line(`    <License>extension/LICENSE.txt</License>`)
+	if has(icon) {
+		line(`    <Icon>%s</Icon>`, esc(icon))
+	}
+	line(`  </Metadata>`)
+	line(`  <Installation>`)
+	line(`    <InstallationTarget Id="Microsoft.VisualStudio.Code"/>`)
+	line(`  </Installation>`)
+	line(`  <Dependencies/>`)
+	line(`  <Assets>`)
+	asset := func(typ, name string) {
+		line(`    <Asset Type="%s" Path="%s" Addressable="true"/>`, typ, esc(name))
+	}
+	asset("Microsoft.VisualStudio.Code.Manifest", "extension/package.json")
+	asset("Microsoft.VisualStudio.Services.Content.Details", "extension/README.md")
+	if has("extension/CHANGELOG.md") {
+		asset("Microsoft.VisualStudio.Services.Content.Changelog", "extension/CHANGELOG.md")
+	}
+	asset("Microsoft.VisualStudio.Services.Content.License", "extension/LICENSE.txt")
+	if has(icon) {
+		asset("Microsoft.VisualStudio.Services.Icons.Default", icon)
+	}
+	line(`  </Assets>`)
+	line(`</PackageManifest>`)
+	return b.String()
 }
 
 func contentTypes(names []string) string {
 	types := map[string]string{
 		".json": "application/json", ".js": "application/javascript", ".css": "text/css",
-		".md": "text/markdown", ".txt": "text/plain", ".exe": "application/octet-stream",
+		".md": "text/markdown", ".txt": "text/plain", ".exe": "application/octet-stream", ".png": "image/png",
 		".vsixmanifest": "text/xml", ".xml": "text/xml",
 	}
 	seen := map[string]bool{".vsixmanifest": true}

@@ -65,7 +65,7 @@ if (vsixAt > 0) {
   dev = path.join(tmp, 'runner');
   fs.mkdirSync(dev);
   fs.writeFileSync(path.join(dev, 'package.json'), JSON.stringify({
-    name: 'zaxis-test-runner', publisher: 'zaxis', version: '0.0.0', engines: { vscode: '*' },
+    name: 'zaxis-test-runner', publisher: 'zaxis-tests', version: '0.0.0', engines: { vscode: '*' },
   }));
   env.ZAXIS_TEST_INSTALLED = '1';
 }

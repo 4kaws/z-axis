@@ -38,6 +38,12 @@ $cli = @(
 if (-not $cli) { $cli = Find-Tool "code.cmd" "C:\no-such-file" }
 
 Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
+# Builds before the Marketplace release used the publisher ID "zaxis"; that
+# copy would clash with this one (same commands and keys), so it goes.
+if (& $cli --list-extensions | Where-Object { $_ -eq "zaxis.zaxis" }) {
+    & $cli --uninstall-extension zaxis.zaxis | Out-Null
+    Write-Host "Removed the earlier build (zaxis.zaxis)."
+}
 & $cli --install-extension $vsix --force
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Write-Host "Installed. In VS Code, reload the window (Ctrl+Shift+P, then Developer: Reload Window) and press Ctrl+Alt+Z in any file."

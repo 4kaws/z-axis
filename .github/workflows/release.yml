@@ -1,0 +1,66 @@
+# Publishes the VS Code extension when a version tag such as v0.1.0 is pushed:
+#   - to the Visual Studio Marketplace, through Trusted Publishing (no token
+#     is stored anywhere; the Marketplace trusts this workflow in this repo),
+#   - to Open VSX (VSCodium, Cursor…) when the OPEN_VSX variable is "true",
+#   - and as a GitHub release with the .vsix files attached.
+# One-time setup and the release steps: RELEASING.md.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the GitHub release
+      id-token: write # Trusted Publishing to the Marketplace and Open VSX
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Check the tag matches the extension's version
+        run: |
+          version=$(node -p "require('./editors/vscode/package.json').version")
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME but editors/vscode/package.json says $version"
+            exit 1
+          fi
+
+      - name: Test
+        run: |
+          go test ./...
+          cd editors/vscode && npm test
+
+      - name: Package for every platform
+        run: go run ./scripts/vsix -target all
+
+      - name: Publish to the Visual Studio Marketplace
+        run: npx --yes @vscode/vsce@4 publish --oidc --skip-duplicate --packagePath dist/*.vsix
+
+      - name: Publish to Open VSX
+        if: vars.OPEN_VSX == 'true'
+        env:
+          # Needed for the first release only; without it, ovsx uses
+          # Trusted Publishing once that is set up on open-vsx.org.
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          for f in dist/*.vsix; do
+            npx --yes ovsx@1 publish "$f" --skip-duplicate
+          done
+
+      - name: Attach the packages to a GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/*.vsix --title "Z-Axis $GITHUB_REF_NAME" --generate-notes ||
+            gh release upload "$GITHUB_REF_NAME" dist/*.vsix --clobber

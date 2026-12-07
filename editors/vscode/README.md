@@ -55,5 +55,6 @@ No keys are needed. To add one (a GitHub token to also search GitHub, a free
 Stack Exchange key for more searches a day, or a Brave key), run **Z-Axis:
 Save a key or token…**. VS Code keeps it in its secret storage.
 
-Z-Axis is open source: the extension only draws results, and the `zaxis`
+Z-Axis is [open source](https://github.com/4kaws/z-axis), and also works in
+Neovim, Vim and Emacs: the extension only draws results, and the `zaxis`
 program inside it does the searching.

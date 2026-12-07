@@ -252,11 +252,12 @@ emacs --batch -Q -L editors/emacs -l editors/emacs/test/zaxis-test.el -f ert-run
 ```
 
 Each editor also has a `live_test` that runs the real `zaxis` against Stack
-Overflow (needs the network). Pull requests are welcome.
+Overflow (needs the network). Pull requests are welcome. Releasing the VS
+Code extension: [RELEASING.md](RELEASING.md).
 
 ## Roadmap
 
-- VS Code Marketplace release
+- VS Code Marketplace and Open VSX release (the workflow is ready; see [RELEASING.md](RELEASING.md))
 - Telescope, fzf-lua and snacks.picker adapters for Neovim
 - More sources: Rosetta Code, MDN, tldr pages
 - An optional reranker that may only reorder results, never write code

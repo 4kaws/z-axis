@@ -40,7 +40,8 @@ function snippets(picker, source) {
 }
 
 async function tests() {
-  const ext = vscode.extensions.getExtension('zaxis.zaxis');
+  const pkg = require('../../package.json');
+  const ext = vscode.extensions.getExtension(`${pkg.publisher}.${pkg.name}`);
   check(Boolean(ext), 'the extension is installed in this window');
   if (process.env.ZAXIS_TEST_INSTALLED) {
     // Testing a .vsix: the installed copy, with its own zaxis program.
