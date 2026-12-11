@@ -40,6 +40,10 @@ Works in **VS Code, Neovim, Vim and Emacs**.
   cursor (pandas, React…) steer the search. Your code stays on your computer.
 - **One core, four editors:** a single Go program does the searching; each
   editor plugin only draws the picker.
+- **Optional, "I'm stuck here":** a model running on your own computer reads
+  the code you have so far and puts the snippets that fit it first. It
+  never writes code. Off unless you turn it on; see
+  [below](#im-stuck-here-optional-local-ai).
 
 ## Install
 
@@ -159,6 +163,7 @@ zaxis search --json --lang rust -- parse json        # what the editors run
 | `--web`, `--engine` | also search the web, and with which engine (see [Web search](#web-search)) |
 | `--context`, `--cursor` | your file and cursor line, to fit results to your code |
 | `--sources` | only these: `stackoverflow`, `github`, `web` |
+| `--stuck`, `--model`, `--model-url`, `--model-timeout` | "I'm stuck here" with a local model (see [below](#im-stuck-here-optional-local-ai)) |
 | `--limit`, `--timeout`, `--no-cache`, `--json` | result count (20), patience, skip the 7-day cache, JSON output |
 
 `zaxis --help` lists everything.
@@ -175,6 +180,7 @@ Nothing needs configuring to start. Editor options:
 | Credit comment | `zaxis.credit` | `credit` | `zaxis-credit` | `auto`; or `always`, `never` |
 | Web search | `zaxis.webSearch` | `web` | `zaxis-web` | VS Code `duckduckgo`, others off |
 | Fit to your file | `zaxis.useContext` | `context` | `zaxis-context` | on |
+| "I'm stuck here" | `zaxis.localModel.enabled`, `.name`, `.url`, `.timeout` | `local_model` (`true`, or `{ name, url, timeout }`) | `zaxis-local-model`, `-url`, `-timeout` | off |
 
 Optional keys, as environment variables (in VS Code, **Z-Axis: Save a key or
 token…** keeps them in its secret storage):
@@ -219,11 +225,88 @@ option to `always` to credit everything (MIT and BSD ask you to keep their
 notice when you ship substantial parts). Z-Axis tells you the license;
 whether you may use the code is still your call.
 
+## I'm stuck here (optional, local AI)
+
+Sometimes the question is "what's the next step in *this* code", not a
+search you know how to type. "I'm stuck here" hands that to a model running
+on your own computer:
+
+1. It reads your question and the code around the cursor, says in one line
+   what your code does so far, and suggests up to 3 searches for the
+   missing step.
+2. zaxis searches with your question and those suggestions, exactly as a
+   normal search.
+3. The model reorders what was found, by number only, so the snippets that
+   fit your code come first, with a one-line note on why for the top few.
+
+Snippets are still shown and inserted **exactly as their authors wrote
+them**, with source, author and license. The model never writes, fixes or
+adapts code, and its words (the summary, the notes) appear only in the
+picker, marked as the local model's: never in your file or a credit line.
+If the model is off, missing, slow or answers nonsense, you get the normal
+results and a line saying so.
+
+**Set it up.** Install [Ollama](https://ollama.com) (or use
+[LM Studio](https://lmstudio.ai) or llama.cpp's `llama-server`), then
+download a model, once:
+
+```sh
+ollama pull gemma3:4b            # 3.4 GB, the default
+ollama pull qwen2.5-coder:7b     # 4.7 GB, a coding model to try instead
+```
+
+Then turn it on: `zaxis.localModel.enabled` in VS Code,
+`local_model = true` in Neovim's `setup{}` (`'local_model': v:true` in
+Vim's `g:zaxis`), `(setq zaxis-local-model t)` in Emacs. A model other than
+the default goes in `zaxis.localModel.name` / `local_model = { name = "qwen2.5-coder:7b" }`
+/ `(setq zaxis-local-model "qwen2.5-coder:7b")`; LM Studio
+(`http://localhost:1234/v1`) or `llama-server` (`http://localhost:8080/v1`)
+in the URL setting.
+
+| | VS Code | Neovim and Vim | Emacs | Command line |
+| --- | --- | --- | --- | --- |
+| Ask | **Z-Axis: I'm stuck here…** (also in the editor's right-click menu) | `:ZAxisStuck [question]` | `M-x zaxis-stuck` | `zaxis --stuck --context app.py --cursor 42 make this faster` |
+
+The model loads while you type (the first load from disk can take a minute;
+after that each question adds a few seconds). `zaxis check-model` says
+whether the model answers, and how fast.
+
+**What stays on your computer.**
+
+- The model must run on your computer or your own network: zaxis refuses
+  any other address (`localhost`, private and link-local addresses, and
+  names like `mybox.local` are fine), and never sends it through a proxy.
+- The model sees your question, the names of the libraries you import and
+  of the function you're in, and a bounded excerpt of the file: its import lines and the lines around the
+  cursor (from 30 lines above, or the start of the function you're in if
+  that's further up, to 12 lines below; at most 4,000 characters, never the
+  whole file). To reorder, it also sees the snippets that were found.
+- Stack Overflow, GitHub and the web get your question as you typed it,
+  and the model's suggested searches **only after a privacy check**: a
+  suggestion is held back if it looks like code, is longer than 10 words
+  or 80 characters, or has a word from your code that isn't public: a name you defined, a
+  word from a string or comment, or a number of 3 or more digits. Words
+  that are also in your question, a library's name, what you use from the
+  standard library (`json.Unmarshal`), the language's own words, and
+  general programming words pass. The picker lists what was held back ("Kept on this
+  computer").
+- Web search, when it's on, gets only your question and the first
+  suggestion, so as not to flood the search engine.
+
+How well it works: [docs/stuck-eval.md](docs/stuck-eval.md). On 21 cases
+of someone stuck in their own code, it put a fitting snippet in the first
+three results in 15, against 10 for the normal search, for about 3 seconds
+more a question.
+
 ## Privacy
 
-- No AI model is used unless you choose the `claude` engine.
+- No AI model is used unless you choose the `claude` engine or turn on
+  ["I'm stuck here"](#im-stuck-here-optional-local-ai), whose model runs on
+  your own computer.
 - Your file is read on your computer to fit the search; at most a library's
-  name (say `pandas`) goes into a query.
+  name (say `pandas`) goes into a query. In "I'm stuck here", the model's
+  suggested searches go too, after a check that drops any with a name or
+  string from your code.
 - zaxis talks only to the sources it searches, and caches their answers on
   disk for 7 days.
 
@@ -245,8 +328,9 @@ editor plugin (thin)  ──  zaxis search --json  ──►  zaxis (Go, one bin
 | `internal/console` | makes console sessions pasteable |
 | `internal/codelang`, `internal/codectx` | detects a block's language; reads your file for context |
 | `internal/license`, `internal/engine` | license kinds and filters; runs, dedupes and ranks |
+| `internal/localmodel`, `internal/stuck` | "I'm stuck here": the local model's API, the steps around it and the privacy check |
 | `editors/{vscode,nvim,vim,emacs}` | the editor plugins |
-| `scripts/` | VS Code packaging (`vsix`) and try-it scripts |
+| `scripts/` | VS Code packaging (`vsix`), try-it scripts, and `stuckeval` (the evaluation of "I'm stuck here") |
 
 ## Development
 
@@ -267,7 +351,6 @@ Code extension: [RELEASING.md](RELEASING.md).
 - Open VSX release, for VSCodium and Cursor (the workflow is ready; see [RELEASING.md](RELEASING.md))
 - Telescope, fzf-lua and snacks.picker adapters for Neovim
 - More sources: Rosetta Code, MDN, tldr pages
-- An optional reranker that may only reorder results, never write code
 
 ## License
 
