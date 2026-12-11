@@ -58,11 +58,12 @@ Put `bin/` on your `PATH`, or give your editor its full path (see
 **2. Your editor.**
 
 <details open>
-<summary><b>VS Code</b></summary>
+<summary><b>VS Code, Cursor, Windsurf, VSCodium</b></summary>
 
-Install [Z-Axis from the Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=junesdata.zaxis),
-or search `z-axis` in VS Code's Extensions view. It comes with `zaxis` for
-your platform.
+Search `z-axis` in the Extensions view. VS Code installs it from the
+[Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=junesdata.zaxis);
+Cursor, Windsurf and VSCodium from [Open VSX](https://open-vsx.org/extension/junesdata/zaxis).
+It comes with `zaxis` for your platform.
 
 To build it yourself instead, on Windows (builds and installs):
 
@@ -264,7 +265,6 @@ Code extension: [RELEASING.md](RELEASING.md).
 
 ## Roadmap
 
-- Open VSX release, for VSCodium and Cursor (the workflow is ready; see [RELEASING.md](RELEASING.md))
 - Telescope, fzf-lua and snacks.picker adapters for Neovim
 - More sources: Rosetta Code, MDN, tldr pages
 - An optional reranker that may only reorder results, never write code
