@@ -42,7 +42,7 @@ Works in **VS Code, Neovim, Vim and Emacs**.
 ## Install
 
 **1. The `zaxis` program.** Needs [Go](https://go.dev/dl/) 1.25 or newer.
-Skip this for VS Code: its package includes `zaxis`.
+Skip this for VS Code: the extension includes `zaxis`.
 
 ```sh
 git clone https://github.com/4kaws/z-axis
@@ -58,16 +58,21 @@ Put `bin/` on your `PATH`, or give your editor its full path (see
 <details open>
 <summary><b>VS Code</b></summary>
 
-On Windows, build the extension with `zaxis` inside and install it:
+Install [Z-Axis from the Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=junesdata.zaxis),
+or search `z-axis` in VS Code's Extensions view. It comes with `zaxis` for
+your platform.
+
+To build it yourself instead, on Windows (builds and installs):
 
 ```powershell
 .\scripts\install-vscode.ps1
 ```
 
 On any system, `go run ./scripts/vsix` builds
-`dist/zaxis-0.1.0-<platform>.vsix` (`-target linux-x64`, `darwin-arm64`… or
-`all`). Install it from the Extensions view: **…** → **Install from VSIX…**.
-To try it without installing, open `editors/vscode` in VS Code and press **F5**.
+`dist/zaxis-<version>-<platform>.vsix` (`-target linux-x64`, `darwin-arm64`…
+or `all`). Install it from the Extensions view: **…** → **Install from
+VSIX…**. To try it without installing, open `editors/vscode` in VS Code and
+press **F5**.
 </details>
 
 <details>
@@ -257,7 +262,7 @@ Code extension: [RELEASING.md](RELEASING.md).
 
 ## Roadmap
 
-- VS Code Marketplace and Open VSX release (the workflow is ready; see [RELEASING.md](RELEASING.md))
+- Open VSX release, for VSCodium and Cursor (the workflow is ready; see [RELEASING.md](RELEASING.md))
 - Telescope, fzf-lua and snacks.picker adapters for Neovim
 - More sources: Rosetta Code, MDN, tldr pages
 - An optional reranker that may only reorder results, never write code

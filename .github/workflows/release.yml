@@ -44,8 +44,42 @@ jobs:
       - name: Package for every platform
         run: go run ./scripts/vsix -target all
 
+      # Uploads every package, then waits until the Marketplace lists them
+      # all. While a version's first upload is still being checked (a few
+      # minutes), the Marketplace may refuse the others, and vsce reports
+      # that as "already published". So once the first is listed, it uploads
+      # again: packages already there are skipped, refused ones go in. The
+      # step fails if any platform is still missing after that.
       - name: Publish to the Visual Studio Marketplace
-        run: npx --yes @vscode/vsce@4 publish --oidc --skip-duplicate --packagePath dist/*.vsix
+        run: |
+          id=$(node -p "const p = require('./editors/vscode/package.json'); p.publisher + '.' + p.name")
+          version=$(node -p "require('./editors/vscode/package.json').version")
+          packages=(dist/*.vsix)
+          publish() {
+            for attempt in 1 2 3; do
+              npx --yes @vscode/vsce@4 publish --oidc --skip-duplicate --packagePath "${packages[@]}" && return 0
+              echo "Upload failed (attempt $attempt); trying again in a minute."
+              sleep 60
+            done
+            return 1
+          }
+          # wait_for N: until N platforms of this version are listed, for up to 30 minutes.
+          wait_for() {
+            for _ in $(seq 60); do
+              listed=$(node scripts/marketplace-listed.mjs "$id" "$version" || true)
+              [ "$(printf '%s' "$listed" | grep -c .)" -ge "$1" ] && return 0
+              sleep 30
+            done
+            return 1
+          }
+          publish
+          wait_for 1 || { echo "::error::No package of $version was listed after 30 minutes."; exit 1; }
+          publish
+          if ! wait_for "${#packages[@]}"; then
+            echo "::error::After 30 minutes the Marketplace lists only: $(echo $listed)"
+            exit 1
+          fi
+          echo "Listed: $(echo $listed)"
 
       - name: Publish to Open VSX
         if: vars.OPEN_VSX == 'true'

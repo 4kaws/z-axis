@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1
+
+- A new icon: x, y and z axes with one red point, the code you found.
+
 ## 0.1.0
 
 First release.

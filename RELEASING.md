@@ -57,8 +57,10 @@ can use Trusted Publishing like the Marketplace.
    git push origin main v0.1.0
    ```
 
-3. Follow it in the repository's **Actions** tab. The extension shows up in
-   VS Code's Extensions search a few minutes after the Marketplace step passes.
+3. Follow it in the repository's **Actions** tab. The Marketplace step waits
+   until the Marketplace lists every platform's package (each is checked
+   for a few minutes first), so when it passes, the new version is already
+   in VS Code's Extensions search.
 
 If a step fails, fix it and choose **Re-run jobs**: versions already
 published are skipped. The tag must match `version`, or the workflow stops
