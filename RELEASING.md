@@ -41,10 +41,15 @@ can use Trusted Publishing like the Marketplace.
 4. On GitHub, in this repository's **Settings → Secrets and variables →
    Actions**: add the secret `OVSX_PAT` (the token), and on the **Variables**
    tab the variable `OPEN_VSX` = `true`.
-5. After the first release, add this workflow at
-   <https://open-vsx.org/user-settings/trusted-publishers> (owner `4kaws`,
-   repository `z-axis`, workflow `release.yml`) and delete the `OVSX_PAT`
-   secret.
+5. After the first release, to stop using the token: Open VSX accepts a
+   trusted publisher only for an extension that exists, from the
+   namespace's owner, and creating a namespace makes you only a
+   contributor. So first claim ownership of `junesdata` by opening an issue
+   at <https://github.com/EclipseFdn/open-vsx.org/issues/new/choose> (this
+   also marks the extension as verified). Once it's granted, add this
+   workflow at <https://open-vsx.org/user-settings/trusted-publishers>
+   (owner `4kaws`, repository `z-axis`, workflow `release.yml`), then
+   delete the token on open-vsx.org and the `OVSX_PAT` secret.
 
 ## Each release
 
