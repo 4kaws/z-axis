@@ -15,8 +15,8 @@ It tests everything, builds one `.vsix` per platform (each with its own
 1. Open <https://marketplace.visualstudio.com/manage> and choose **Sign in
    with GitHub**, so the publisher belongs to your GitHub account.
 2. **Create publisher**: ID `junesdata` (it must match `publisher` in
-   `editors/vscode/package.json`, and can't be changed later); Name `Andrei
-   Necula`, or whatever should show under the extension's title.
+   `editors/vscode/package.json`, and can't be changed later); Name
+   `junesdata`, or whatever should show under the extension's title.
 3. In the publisher, open **Trusted Publishing**, expand **Create**, and enter:
 
    | Field | Value |

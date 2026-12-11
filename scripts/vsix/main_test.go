@@ -113,7 +113,7 @@ func TestCheckRefusesWhatTheMarketplaceWould(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, change := range map[string]func(*manifest){
-		"a display name as publisher": func(m *manifest) { m.Publisher = "Andrei Necula" },
+		"a display name as publisher": func(m *manifest) { m.Publisher = "June's Data" },
 		"an uppercase name":           func(m *manifest) { m.Name = "ZAxis" },
 		"a pre-release version":       func(m *manifest) { m.Version = "0.2.0-beta" },
 		"any VS Code":                 func(m *manifest) { m.Engines = map[string]string{"vscode": "*"} },
