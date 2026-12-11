@@ -13,6 +13,12 @@ this run (it gave a small model an example to copy; see
 [What went wrong](#what-went-wrong)). The changed prompt hasn't been
 measured on hit rates yet.
 
+**Since then** ([round 2](#round-2-ranking)): the model's order is fused
+with the searches' order, which on the same searches took hit@1 from 10 to
+12 of 21 with hit@3 unchanged, and 8 held-out cases were added. The live
+measurement of both, before and after, waits for Stack Exchange's daily
+limit; these round-2 figures are not final.
+
 ## What was measured
 
 - **24 cases** in [scripts/stuckeval/cases.go](../scripts/stuckeval/cases.go):
@@ -172,6 +178,60 @@ all bytes` and `C# HttpClient asynchronous download`. The last two name a
 standard library class used without its package, which the check can't
 tell from a name of your own, so it keeps them on the computer.
 
+## Round 2: ranking
+
+**Why the misses happened.** `stuckeval -replay` reruns a recorded run in
+one process: the model's searches are the recorded ones, so every search
+comes from the cache, and the model ranks live. It reproduced the run above
+exactly, and sorts each miss of the first three by cause:
+
+| Cause | Cases |
+| --- | --- |
+| No search found a fitting snippet | `py-argparse-subcommands` (the copied Fibonacci searches) |
+| Found, but not among the 10 the model ranks | `go-json-strict` (16th) |
+| Ranked, but placed low by the model | `py-sqlite-many` (2nd → 4th), `java-read-file` (1st → 4th), `jsx-react-load` (6th → 7th), `js-express-cors` (8th, left there) |
+
+Before the model ranked, a fitting snippet was already in the first three
+in 16 of 21 cases: the model's extra searches did most of the work (the
+plain search: 10). Its ranking then helped the first place (8 → 10) but
+cost one case in the first three.
+
+**What was tried**, one change at a time on these 21 cases, with the
+recorded searches:
+
+| Change | hit@1 | hit@3 | Kept |
+| --- | --- | --- | --- |
+| As measured above | 10 | 15 | |
+| Show the model each answer's votes, whether it was accepted, and a line of the author's words | 10 of 20 | 14 of 20 | no: no better, and once the model repeated itself until the server stopped it |
+| **Fuse the model's order with the searches' order** (reciprocal rank fusion, equal weights) | **12** | **15** | **yes** |
+| The same, with the model's order counting double | 10 | 15 | no |
+| Merge the searches by agreement (rank fusion across searches) instead of by best score | 10 | 16 | no: moves cases both ways (the CORS answer 8th → 3rd, two firsts → third) and makes the order before ranking much worse (16 → 11) |
+
+Fusion scores each of the 10 ranked snippets `1/(3 + place)` in the
+model's order plus the same in the searches' order. To move one snippet
+above another, the model has to be surer than the searches were the other
+way; a tie keeps the searches' order (ties came up in 2 cases, and the
+searches were right in both). Snippets the model leaves out keep only their
+search score, so a strong search result the model ignores can still stay
+near the top. It costs no time.
+
+Not changed: ranking more than 10 (it would have caught `go-json-strict`,
+16th, only at 20, and 20 candidates overflow Ollama's default 4,096-token
+context), and the analysis prompt (fixed in round 1, not yet measured).
+After these few tries, more tuning on 21 cases would be fitting to them.
+
+**Held-out cases.** 8 more cases in
+[scripts/stuckeval/heldout.go](../scripts/stuckeval/heldout.go) (Python 2,
+JavaScript, TypeScript, Go, Java, Rust, C#), with what fits written down
+before any change was tried, and not run while tuning. They measure whether
+the change holds on code it wasn't tuned on.
+
+**Live numbers: pending.** This computer used up Stack Exchange's 300
+requests for the day on 11 December; more are available at about 19:40 UTC
+on 12 December. Then both sets run live, before (commit 410027c) and after,
+with the round-1 prompt fix in both: `stuckeval -set heldout` and
+`-set dev`, with `-zaxis` pointing at each build.
+
 ## Which model
 
 | Model | Download | |
@@ -180,7 +240,9 @@ tell from a name of your own, so it keeps them on the computer.
 | `qwen2.5-coder:7b` | 4.7 GB | a coding model; not measured here |
 | `qwen2.5-coder:3b` | 1.9 GB | smaller, for less memory; not measured |
 
-`ollama pull <name>` downloads one. Larger models (`gemma3:12b`, 8.2 GB;
+`ollama pull <name>` downloads one. `gemma3:4b-it-qat` (the
+quantization-aware build of the same model) wasn't tried: on this
+computer its download was incomplete. Larger models (`gemma3:12b`, 8.2 GB;
 `qwen3-coder:30b`, 19 GB) don't fit a 6 GB GPU and would be slow on the
 processor. `qwen3` models think before answering by default, which takes
 time and may not fit the short answers zaxis allows (it then falls back to
@@ -205,6 +267,8 @@ go build -o bin/zaxis ./cmd/zaxis       # bin/zaxis.exe on Windows
 ollama pull gemma3:4b
 go run ./scripts/stuckeval -model gemma3:4b -out stuckeval.json
 go run ./scripts/stuckeval -plans -model qwen2.5-coder:7b   # only how it reads each case, no network
+go run ./scripts/stuckeval -replay stuckeval.json            # that run again from the cache, the model ranking live
+go run ./scripts/stuckeval -set heldout -out heldout.json    # the held-out cases
 ```
 
 A full run makes roughly 300 Stack Exchange requests the first time, a

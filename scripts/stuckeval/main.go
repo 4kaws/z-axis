@@ -40,7 +40,7 @@ import (
 	"zaxis/internal/stuck"
 )
 
-type snippet struct {
+type snip struct {
 	ID    string `json:"id"`
 	Title string `json:"title"`
 	Code  string `json:"code"`
@@ -67,7 +67,7 @@ type report struct {
 }
 
 type output struct {
-	Snippets []snippet `json:"snippets"`
+	Snippets []snip `json:"snippets"`
 	Errors   []struct {
 		Source string `json:"source"`
 		Error  string `json:"error"`
@@ -104,13 +104,28 @@ func main() {
 	model := flag.String("model", "gemma3:4b", "the local model")
 	modelURL := flag.String("model-url", "", "the local model's API (default Ollama's)")
 	only := flag.String("only", "", "run only these cases (comma-separated names)")
+	set := flag.String("set", "dev", "which cases: dev (tuned on), heldout (kept apart) or all")
 	modes := flag.String("modes", "plain,context,stuck", "which modes to run")
 	out := flag.String("out", "", "also write the results as JSON here")
 	plans := flag.Bool("plans", false, "only show how the model reads each case and what it would search for")
+	from := flag.String("replay", "", "replay the stuck runs of this earlier -out file from the cache, the model ranking live")
+	rerankK := flag.Int("k", 0, "with -replay: how many results the model ranks (default: zaxis's)")
 	flag.Parse()
 
 	var picked []evalCase
-	for _, c := range cases {
+	var chosen []evalCase
+	switch *set {
+	case "dev":
+		chosen = cases
+	case "heldout":
+		chosen = heldout
+	case "all":
+		chosen = append(append(chosen, cases...), heldout...)
+	default:
+		fmt.Fprintln(os.Stderr, "stuckeval: -set is dev, heldout or all")
+		os.Exit(2)
+	}
+	for _, c := range chosen {
 		if *only == "" || slices.Contains(strings.Split(*only, ","), c.Name) {
 			picked = append(picked, c)
 		}
@@ -118,6 +133,10 @@ func main() {
 	want := strings.Split(*modes, ",")
 	if *plans {
 		showPlans(picked, *modelURL, *model, *out)
+		return
+	}
+	if *from != "" {
+		replay(picked, *from, *modelURL, *model, *rerankK, *out)
 		return
 	}
 
