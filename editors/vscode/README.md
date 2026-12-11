@@ -36,7 +36,7 @@ question and press **Enter**. Select text first to use it as the question.
 
 ## I'm stuck here (optional, local AI)
 
-**Z-Axis: I'm stuck here…** is for when you don't know what to search for. A
+**Z-Axis: I'm stuck here…** (**Ctrl+Alt+Shift+Z**) is for when you don't know what to search for. A
 model running on your own computer ([Ollama](https://ollama.com), LM Studio
 or llama-server) reads your question and the code around the cursor, says
 what your code does so far, searches for the missing step, and puts the

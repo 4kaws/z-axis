@@ -265,7 +265,7 @@ in the URL setting.
 
 | | VS Code | Neovim and Vim | Emacs | Command line |
 | --- | --- | --- | --- | --- |
-| Ask | **Z-Axis: I'm stuck here…** (also in the editor's right-click menu) | `:ZAxisStuck [question]` | `M-x zaxis-stuck` | `zaxis --stuck --context app.py --cursor 42 make this faster` |
+| Ask | `Ctrl+Alt+Shift+Z` (`Cmd+Alt+Shift+Z` on Mac), or **Z-Axis: I'm stuck here…** in the Command Palette or right-click menu | `:ZAxisStuck [question]` | `M-x zaxis-stuck` | `zaxis --stuck --context app.py --cursor 42 make this faster` |
 
 The model loads while you type (the first load from disk can take a minute;
 after that each question adds a few seconds). `zaxis check-model` says
