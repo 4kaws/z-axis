@@ -92,6 +92,10 @@ type Options struct {
 	Timeout time.Duration // for each model call (default 20s)
 	Limit   int           // most snippets in the result; 0 means all
 	Rerank  int           // how many of the best results the model reorders (default 10)
+
+	// Trace, for evaluations, sees every merged result in order just
+	// before the model ranks the first k.
+	Trace func(merged []snippet.Snippet, k int)
 }
 
 const (
@@ -158,6 +162,9 @@ func Run(ctx context.Context, m Model, in Input, search Searcher, opts Options) 
 		start = time.Now()
 		k := min(opts.Rerank, len(res.Snippets))
 		res.Snippets = withUsual(res.Snippets, results[0].Snippets, usualKept, k)
+		if opts.Trace != nil {
+			opts.Trace(res.Snippets, k)
+		}
 		rctx, cancel := context.WithTimeout(ctx, opts.Timeout)
 		order, why, err := Rerank(rctx, m, in, plan, res.Snippets[:k])
 		cancel()
@@ -174,7 +181,7 @@ func Run(ctx context.Context, m Model, in Input, search Searcher, opts Options) 
 					rep.Notes[res.Snippets[order[j]].ID] = note
 				}
 			}
-			res.Snippets = reorder(res.Snippets, k, order)
+			res.Snippets = reorder(res.Snippets, k, fuse(order, k))
 		}
 	}
 	return limit(res, opts.Limit), rep
@@ -634,6 +641,33 @@ func ParseRanking(reply string, n int) ([]int, []string, error) {
 		}
 	}
 	return *raw.Order, why, nil
+}
+
+// fuseC is reciprocal rank fusion's constant: small, as only the first
+// few places matter.
+const fuseC = 3
+
+// fuse combines the model's order (the numbers it found useful, best
+// first) with the searches' order of the first k, by reciprocal rank
+// fusion with equal weights: each snippet scores 1/(c+place) in each
+// order. One misjudgment of a small model can't bury what the searches
+// put first: to move a snippet above another, the model must be surer
+// than the searches were the other way. On a tie the searches' order
+// stays.
+func fuse(order []int, k int) []int {
+	score := make([]float64, k)
+	for i := range k {
+		score[i] = 1 / (fuseC + float64(i+1))
+	}
+	for p, i := range order {
+		score[i] += 1 / (fuseC + float64(p+1))
+	}
+	out := make([]int, k)
+	for i := range out {
+		out[i] = i
+	}
+	sort.SliceStable(out, func(a, b int) bool { return score[out[a]] > score[out[b]] })
+	return out
 }
 
 func pasteOf(s snippet.Snippet) string {

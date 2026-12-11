@@ -149,8 +149,11 @@ function fakeModel() {
       const r = JSON.parse(body || '{}');
       const step = (r.response_format && r.response_format.json_schema && r.response_format.json_schema.name) || 'ping';
       seen.push({ step, prompt: (r.messages || []).map((m) => m.content).join('\n') });
+      // Ranking: only the second result helps, so it goes first even after
+      // zaxis fuses the model's order with the searches' (a mere swap of the
+      // first two would be a tie, and the searches' order would stay).
       const content = step === 'situation' ? JSON.stringify(plan)
-        : step === 'ranking' ? JSON.stringify({ order: [1, 0], why: [NOTE] }) : 'OK';
+        : step === 'ranking' ? JSON.stringify({ order: [1], why: [NOTE] }) : 'OK';
       res.setHeader('Content-Type', 'application/json');
       res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }] }));
     });

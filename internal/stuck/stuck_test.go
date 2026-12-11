@@ -180,8 +180,10 @@ func TestGoodJSONIsUsed(t *testing.T) {
 		t.Errorf("dropped = %+v, want the phrasing with names from the code", rep.Dropped)
 	}
 	// Merged by score: cached 10, iterative 9, matrix 8, memoDict 6. The
-	// model picks 3 then 0; the others follow in their usual order.
-	if got, want := ids(res.Snippets), []string{"4", "3", "1", "2"}; !reflect.DeepEqual(got, want) {
+	// model picks 3 (memoDict) then 0 (cached); fused with the searches'
+	// order, cached scores 1/4+1/5, memoDict 1/7+1/4, iterative 1/5,
+	// matrix 1/6.
+	if got, want := ids(res.Snippets), []string{"3", "4", "1", "2"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("order = %v, want %v", got, want)
 	}
 	if !rep.Reranked || rep.Fallback != "" {
@@ -220,7 +222,8 @@ func TestTheUsualTopStaysInReach(t *testing.T) {
 	if !strings.Contains(model.prompts[1], "[0] Fibonacci in Python") || !strings.Contains(model.prompts[1], "[1] Fast Fibonacci with matrices") {
 		t.Errorf("ranking prompt:\n%s", model.prompts[1])
 	}
-	if got, want := ids(res.Snippets), []string{"2", "1", "3", "4"}; !reflect.DeepEqual(got, want) {
+	// The model swapping the two is a tie after fusion: the order stays.
+	if got, want := ids(res.Snippets), []string{"1", "2", "3", "4"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("order = %v, want %v", got, want)
 	}
 	untouched(t, res.Snippets, rep)
@@ -232,6 +235,24 @@ func TestTheUsualTopStaysInReach(t *testing.T) {
 	usual := []snippet.Snippet{{ID: "e"}, {ID: "b"}, {ID: "z"}, {ID: "f"}}
 	if got, want := ids(withUsual(snips, usual, 3, 3)), []string{"a", "b", "e", "c", "d", "f"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("withUsual = %v, want %v", got, want)
+	}
+}
+
+func TestFuse(t *testing.T) {
+	for _, c := range []struct {
+		order []int
+		k     int
+		want  []int
+	}{
+		{[]int{3}, 4, []int{3, 0, 1, 2}},                // 1/7+1/4 beats 1/4
+		{[]int{1, 2, 3}, 4, []int{1, 2, 3, 0}},          // left out by the model, the first falls back
+		{[]int{1, 0}, 2, []int{0, 1}},                   // a tie keeps the searches' order
+		{[]int{}, 3, []int{0, 1, 2}},                    // no opinion: the searches' order
+		{[]int{4, 3, 2, 1, 0}, 5, []int{0, 4, 1, 3, 2}}, // reversed: pairs tie (1/4+1/8), the searches' order stays
+	} {
+		if got := fuse(c.order, c.k); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("fuse(%v, %d) = %v, want %v", c.order, c.k, got, c.want)
+		}
 	}
 }
 
