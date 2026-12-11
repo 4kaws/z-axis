@@ -1,9 +1,12 @@
 package main
 
 import (
+	"archive/zip"
 	"encoding/xml"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 const extDir = "../../editors/vscode"
@@ -129,5 +132,42 @@ func TestCheckRefusesWhatTheMarketplaceWould(t *testing.T) {
 	m.Publisher = "JunesData"
 	if err := check(m, extDir); err != nil {
 		t.Errorf("capitals in the publisher ID: %v", err)
+	}
+}
+
+// Open VSX refuses a package whose zip entries have any extra field, and the
+// Marketplace keeps the entries' times, so: no extra fields, the right time.
+func TestPackageHasNoExtraFields(t *testing.T) {
+	m, err := loadManifest(extDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "test.vsix")
+	files := map[string]string{
+		"extension/package.json":   filepath.Join(extDir, "package.json"),
+		"extension/media/icon.png": filepath.Join(extDir, "media", "icon.png"),
+	}
+	before := time.Now().Add(-2 * time.Second)
+	if err := write(file, m, "win32-x64", files); err != nil {
+		t.Fatal(err)
+	}
+	r, err := zip.OpenReader(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if len(r.File) != 4 {
+		t.Errorf("%d entries, want 4", len(r.File))
+	}
+	for _, f := range r.File {
+		if len(f.Extra) != 0 {
+			t.Errorf("%s has %d bytes of extra fields", f.Name, len(f.Extra))
+		}
+		// Read back, a time with no zone is UTC; it was written as local time.
+		got := f.Modified
+		local := time.Date(got.Year(), got.Month(), got.Day(), got.Hour(), got.Minute(), got.Second(), 0, time.Local)
+		if local.Before(before.Truncate(2*time.Second)) || local.After(time.Now()) {
+			t.Errorf("%s: time %v, want about now", f.Name, local)
+		}
 	}
 }

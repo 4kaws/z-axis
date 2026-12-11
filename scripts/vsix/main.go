@@ -230,8 +230,12 @@ func write(file string, m manifest, target string, files map[string]string) erro
 		return err
 	}
 	z := zip.NewWriter(f)
+	date, clock := msDosTime(time.Now())
 	add := func(name string, mode os.FileMode, r io.Reader) error {
-		h := &zip.FileHeader{Name: name, Method: zip.Deflate, Modified: time.Now()}
+		// The time goes in the zip's own date fields. FileHeader.Modified would
+		// add an "extended timestamp" extra field to every entry, and Open VSX
+		// refuses a package with any extra field.
+		h := &zip.FileHeader{Name: name, Method: zip.Deflate, ModifiedDate: date, ModifiedTime: clock}
 		h.SetMode(mode)
 		w, err := z.CreateHeader(h)
 		if err != nil {
@@ -271,6 +275,14 @@ func write(file string, m manifest, target string, files map[string]string) erro
 		return err
 	}
 	return f.Close()
+}
+
+// msDosTime is t in the zip format's date and time fields (MS-DOS format:
+// local time, to two seconds).
+func msDosTime(t time.Time) (date, clock uint16) {
+	date = uint16(t.Day() + int(t.Month())<<5 + (t.Year()-1980)<<9)
+	clock = uint16(t.Second()/2 + t.Minute()<<5 + t.Hour()<<11)
+	return date, clock
 }
 
 func esc(s string) string {

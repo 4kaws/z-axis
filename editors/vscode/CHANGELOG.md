@@ -1,9 +1,13 @@
 # Changelog
 
+## 0.1.3
+
+- Also on Open VSX, for VSCodium, Cursor and Windsurf. The packages are now
+  built the way Open VSX accepts: no extra fields in the zip entries.
+
 ## 0.1.2
 
 - The extension's page shows a short demo of a search.
-- Also on Open VSX, for VSCodium, Cursor and Windsurf.
 
 ## 0.1.1
 
