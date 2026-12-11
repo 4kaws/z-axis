@@ -24,9 +24,9 @@ import (
 // http://localhost:1234/v1 and llama-server on http://localhost:8080/v1.
 const DefaultURL = "http://localhost:11434/v1"
 
-// DefaultModel is the model asked for when none is named: small enough for
-// a laptop, and good at reading code.
-const DefaultModel = "qwen2.5-coder:7b"
+// DefaultModel is the model asked for when none is named: 3.4 GB, so it
+// fits a laptop, and the one measured in docs/stuck-eval.md.
+const DefaultModel = "gemma3:4b"
 
 // Client is one model on one local server.
 type Client struct {

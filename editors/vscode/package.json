@@ -120,8 +120,8 @@
         },
         "zaxis.localModel.name": {
           "type": "string",
-          "default": "qwen2.5-coder:7b",
-          "markdownDescription": "The local model to use, as your server names it. With Ollama, `ollama pull qwen2.5-coder:7b` (4.7 GB) first, or try a smaller one such as `gemma3:4b` (3.3 GB)."
+          "default": "gemma3:4b",
+          "markdownDescription": "The local model to use, as your server names it. With Ollama, `ollama pull gemma3:4b` (3.4 GB) first, or try a coding model such as `qwen2.5-coder:7b` (4.7 GB)."
         },
         "zaxis.localModel.timeout": {
           "type": "number",

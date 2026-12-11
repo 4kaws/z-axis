@@ -26,7 +26,7 @@ M.config = {
   -- cursor and your question, and puts the snippets that fit your code
   -- first. It never writes code, and your code goes only to that model.
   -- true for the defaults, or a table with any of
-  -- { url = "http://localhost:11434/v1", name = "qwen2.5-coder:7b", timeout = 20 }.
+  -- { url = "http://localhost:11434/v1", name = "gemma3:4b", timeout = 20 }.
   local_model = false,
 }
 

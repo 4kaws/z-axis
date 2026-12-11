@@ -206,6 +206,35 @@ func TestGoodJSONIsUsed(t *testing.T) {
 	untouched(t, res.Snippets, rep)
 }
 
+// The model's searches can bury what the question alone found (here,
+// with room to rank only 2, cached and iterative would be all it sees).
+// The usual top results must still be among those the model ranks.
+func TestTheUsualTopStaysInReach(t *testing.T) {
+	model := &fakeModel{plan: goodPlan, ranking: `{"order": [1, 0], "why": []}`}
+	m := model.start(t)
+	searched := &fakeSearch{}
+	res, rep := Run(context.Background(), m, fibInput(), searched.search, Options{Rerank: 2})
+	if !rep.Reranked {
+		t.Fatalf("not reranked: %+v", rep)
+	}
+	if !strings.Contains(model.prompts[1], "[0] Fibonacci in Python") || !strings.Contains(model.prompts[1], "[1] Fast Fibonacci with matrices") {
+		t.Errorf("ranking prompt:\n%s", model.prompts[1])
+	}
+	if got, want := ids(res.Snippets), []string{"2", "1", "3", "4"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("order = %v, want %v", got, want)
+	}
+	untouched(t, res.Snippets, rep)
+
+	var snips []snippet.Snippet
+	for _, id := range []string{"a", "b", "c", "d", "e", "f"} {
+		snips = append(snips, snippet.Snippet{ID: id})
+	}
+	usual := []snippet.Snippet{{ID: "e"}, {ID: "b"}, {ID: "z"}, {ID: "f"}}
+	if got, want := ids(withUsual(snips, usual, 3, 3)), []string{"a", "b", "e", "c", "d", "f"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("withUsual = %v, want %v", got, want)
+	}
+}
+
 // untouched checks that every snippet is exactly what the source returned
 // and that no text from the model is in any of its fields: not in the code
 // that is inserted, nor in the credit line that goes with it.
@@ -379,6 +408,55 @@ def compute_invoice_totals(rows):
 	}
 	if len(dropped) != len(drop) {
 		t.Errorf("dropped %d, want %d: %+v", len(dropped), len(drop), dropped)
+	}
+}
+
+// What the code takes from the standard library is public: json.Unmarshal's
+// "unmarshal" may be searched for. The user's own ZephyrConfig may not, nor
+// what it reaches through its own package, ledger.Nebulize.
+func TestGuardAllowsALibrarysOwnNames(t *testing.T) {
+	code := `package config
+
+import (
+	"encoding/json"
+	"os"
+
+	"example.com/acme/ledger"
+)
+
+type ZephyrConfig struct{ Port int }
+
+func load(path string) (*ZephyrConfig, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var c ZephyrConfig
+	err = json.Unmarshal(data, &c)
+	ledger.Nebulize(&c)
+	return &c, err
+}
+
+func (c *ZephyrConfig) quasarPort() int { return c.Port }
+`
+	golang, _ := lang.Lookup("go")
+	in := Input{Question: "how do I reject unknown fields", Lang: golang, Code: code, Context: codectx.Read(code, 17, "go")}
+	kept, dropped := Guard([]string{
+		"go unmarshal json unknown fields",
+		"go readfile json",
+		"go zephyr config unknown fields",
+		"go quasar port",
+		"go ledger nebulize",
+	}, in)
+	want := []string{"go unmarshal json unknown fields", "go readfile json"}
+	if !reflect.DeepEqual(kept, want) {
+		t.Errorf("kept %q, want %q (dropped %+v)", kept, want, dropped)
+	}
+	if len(dropped) != 3 || !strings.Contains(dropped[0].Reason, `"zephyr"`) || !strings.Contains(dropped[1].Reason, `"quasar"`) || !strings.Contains(dropped[2].Reason, `"nebulize"`) {
+		t.Errorf("dropped %+v", dropped)
+	}
+	if got := stdMembers("x := os.path.join(a, b)", []string{"os", "path"}); !reflect.DeepEqual(got, []string{"path", "join"}) {
+		t.Errorf("stdMembers = %q", got)
 	}
 }
 

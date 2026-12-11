@@ -24,7 +24,7 @@
 "     \                      " cursor and puts the snippets that fit first.
 "     \                      " It never writes code. v:true for the
 "     \                      " defaults, or {'url': 'http://localhost:11434/v1',
-"     \                      " 'name': 'qwen2.5-coder:7b', 'timeout': 20}
+"     \                      " 'name': 'gemma3:4b', 'timeout': 20}
 "     \ }
 
 let s:save_cpo = &cpo

@@ -157,6 +157,7 @@ func Run(ctx context.Context, m Model, in Input, search Searcher, opts Options) 
 	if len(res.Snippets) > 1 {
 		start = time.Now()
 		k := min(opts.Rerank, len(res.Snippets))
+		res.Snippets = withUsual(res.Snippets, results[0].Snippets, usualKept, k)
 		rctx, cancel := context.WithTimeout(ctx, opts.Timeout)
 		order, why, err := Rerank(rctx, m, in, plan, res.Snippets[:k])
 		cancel()
@@ -230,6 +231,42 @@ func merge(results []engine.Result) engine.Result {
 	return out
 }
 
+// usualKept is how many of the usual search's first results the model
+// always gets to rank.
+const usualKept = 3
+
+// withUsual moves the first n results of the usual search (the question
+// alone) into the first k, the ones the model ranks, keeping the order
+// otherwise. The model's searches can find better code, and when it
+// misreads the code they find worse; either way the snippets a plain
+// search would have shown first stay in reach.
+func withUsual(snips, usual []snippet.Snippet, n, k int) []snippet.Snippet {
+	want := map[string]bool{}
+	for _, s := range usual[:min(n, len(usual))] {
+		want[s.ID] = true
+	}
+	room := k
+	for _, s := range snips {
+		if want[s.ID] {
+			room--
+		}
+	}
+	out := make([]snippet.Snippet, 0, len(snips))
+	var rest []snippet.Snippet
+	for _, s := range snips {
+		switch {
+		case want[s.ID]:
+			out = append(out, s)
+		case room > 0:
+			out = append(out, s)
+			room--
+		default:
+			rest = append(rest, s)
+		}
+	}
+	return append(out, rest...)
+}
+
 // reorder puts the first k snippets in the model's order: its picks first,
 // then the ones it left out in their usual order, then everything after k.
 func reorder(snips []snippet.Snippet, k int, order []int) []snippet.Snippet {
@@ -275,9 +312,9 @@ func Analyze(ctx context.Context, m Model, in Input) (Plan, error) {
 	}
 	fmt.Fprintf(&b, "Their question: %s\n\n", in.Question)
 	b.WriteString(`Reply with a JSON object:
-- "summary": one line of at most 20 words saying what the code does so far and which step the question is about. Example: "recursive fib(n) without a cache; asks how to make it fast".
-- "queries": 1 to 3 web search phrasings of 3 to 8 words each that would find code for the missing step, the most useful first. They are sent to public search engines, so use only general programming words, the language and library names: never a function, variable, class, file or string name from this code, and never code. Example: "python memoize recursive function".
-- "constraints": up to 4 short things a fitting answer must respect, read from the code: the language version, libraries already in use, choices like "keep it recursive". An empty list if there are none.`)
+- "summary": one line of at most 20 words: what this code does so far, then which step their question is about.
+- "queries": 1 to 3 web search phrasings that would find code for that missing step, 3 to 8 words each, the most useful first. Each names the language, a library if the step needs one, and what the step must do, in plain words about this code and this question. They are sent to public search engines, so use only general programming words, the language and library names: never a function, variable, class, file or string name from this code, and never code.
+- "constraints": up to 4 short things a fitting answer must respect, read from the code: the language version, libraries already in use, choices the code has already made. An empty list if there are none.`)
 
 	reply, err := m.JSON(ctx, "situation", planSchema, []localmodel.Message{
 		{Role: "system", Content: system},
@@ -372,6 +409,7 @@ var (
 	identifierRe = regexp.MustCompile(`[A-Za-z_$][A-Za-z0-9_$]*`)
 	numberRe     = regexp.MustCompile(`\d{3,}`)
 	inWordQuote  = regexp.MustCompile(`(\pL)['’](\pL)`)
+	memberRe     = regexp.MustCompile(`([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:\.|::)\s*([A-Za-z_$][A-Za-z0-9_$]*)`)
 )
 
 // Guard decides which of the model's phrasings may go to search engines.
@@ -380,7 +418,9 @@ var (
 // a word of a string or comment in the file (whole, or a part of a
 // camelCase or snake_case name), or a number of 3 or more digits from it.
 // Words are fine when they're also in the question, are the language's or
-// an imported library's names, or are general programming or English words.
+// an imported library's names, are what the code uses from the standard
+// library (Unmarshal in json.Unmarshal), or are general programming or
+// English words.
 func Guard(phrasings []string, in Input) (kept []string, dropped []Dropped) {
 	private := codeWords(in.Code)
 	allowed := map[string]bool{}
@@ -400,6 +440,7 @@ func Guard(phrasings []string, in Input) (kept []string, dropped []Dropped) {
 	allow(in.Lang.Words()...)
 	allow(in.Lang.ID, in.Lang.Tag, in.Lang.GitHub)
 	allow(codectx.Imported(in.Code, in.Lang.ID)...)
+	allow(stdMembers(in.Code, codectx.Std(in.Code, in.Lang.ID))...)
 	for _, l := range in.Context.Libraries {
 		allow(l.Name, l.Tag)
 	}
@@ -422,6 +463,29 @@ func Guard(phrasings []string, in Input) (kept []string, dropped []Dropped) {
 		kept = append(kept, p)
 	}
 	return kept, dropped
+}
+
+// stdMembers finds the names the code reaches through a standard-library
+// module, like Unmarshal in json.Unmarshal: they're the library's, not the
+// user's. Members of other modules aren't public: the module could be the
+// project's own.
+func stdMembers(code string, std []string) []string {
+	lib := map[string]bool{}
+	for _, name := range std {
+		lib[strings.ToLower(name)] = true
+	}
+	var out []string
+	for i := 0; i < len(code); {
+		m := memberRe.FindStringSubmatchIndex(code[i:])
+		if m == nil {
+			break
+		}
+		if lib[strings.ToLower(code[i+m[2]:i+m[3]])] {
+			out = append(out, code[i+m[4]:i+m[5]])
+		}
+		i += m[3] // the member may qualify the next one, as in std::fs::read
+	}
+	return out
 }
 
 func key(phrase string, l lang.Lang) string {

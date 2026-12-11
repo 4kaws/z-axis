@@ -92,7 +92,7 @@ Flags (they can go anywhere; put the question after -- if it starts with -):
   --model-url <url>  the local model's OpenAI-compatible API (default
                      http://localhost:11434/v1, Ollama; LM Studio :1234/v1,
                      llama-server :8080/v1). Must be this computer or your network.
-  --model <name>     the local model (default qwen2.5-coder:7b)
+  --model <name>     the local model (default gemma3:4b)
   --model-timeout <d> give up on the local model after this, per step (default 20s)
   --no-cache         don't read or write the response cache
   --timeout <d>      give up on slow sources (default 15s, 30s with web, 90s with claude)

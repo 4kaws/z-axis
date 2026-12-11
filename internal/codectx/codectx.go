@@ -337,6 +337,20 @@ func Imported(code, langID string) []string {
 	return out
 }
 
+// Std lists what the file calls the standard-library modules it imports
+// ("json", "os", "fs"): what it reaches through them (json.Unmarshal) is
+// public too. Other modules aren't listed: they could be the project's own.
+func Std(code, langID string) []string {
+	var out []string
+	for _, lib := range imports(code, langID) {
+		if lib.std {
+			out = appendNew(out, lib.Name)
+			out = appendNew(out, lib.Aliases...)
+		}
+	}
+	return out
+}
+
 var funcDef = regexp.MustCompile(`^\s*(?:export\s+)?(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:def|func|fn|function|fun|sub)\s+(?:\([^)]*\)\s*)?(\w+)|^\s*(?:export\s+)?(?:const|let|var)\s+(\w+)\s*=\s*(?:async\s*)?(?:\([^)]*\)|\w+)\s*=>`)
 
 // Names too general to say anything about a question.
