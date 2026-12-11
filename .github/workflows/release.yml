@@ -88,6 +88,12 @@ jobs:
           # Trusted Publishing once that is set up on open-vsx.org.
           OVSX_PAT: ${{ secrets.OVSX_PAT }}
         run: |
+          # With a token, first claim the namespace (the publisher ID). Once
+          # it's claimed, this fails with "already exists", which is fine.
+          if [ -n "$OVSX_PAT" ]; then
+            npx --yes ovsx@1 create-namespace "$(node -p "require('./editors/vscode/package.json').publisher")" ||
+              echo "Not created (it probably exists already); publishing anyway."
+          fi
           for f in dist/*.vsix; do
             npx --yes ovsx@1 publish "$f" --skip-duplicate
           done

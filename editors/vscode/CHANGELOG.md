@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.2
+
+- The extension's page shows a short demo of a search.
+- Also on Open VSX, for VSCodium, Cursor and Windsurf.
+
 ## 0.1.1
 
 - A new icon: x, y and z axes with one red point, the code you found.

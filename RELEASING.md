@@ -36,8 +36,8 @@ can use Trusted Publishing like the Marketplace.
 2. Make an Eclipse account at <https://accounts.eclipse.org/user/register>
    with the same GitHub username, then on your open-vsx.org profile choose
    **Log in with Eclipse** and sign the **Publisher Agreement**.
-3. Create a token at <https://open-vsx.org/user-settings/tokens>, then claim
-   the namespace in a terminal: `npx ovsx create-namespace junesdata -p <token>`.
+3. Create a token at <https://open-vsx.org/user-settings/tokens>. The first
+   release uses it to claim the namespace `junesdata` (the publisher ID).
 4. On GitHub, in this repository's **Settings → Secrets and variables →
    Actions**: add the secret `OVSX_PAT` (the token), and on the **Variables**
    tab the variable `OPEN_VSX` = `true`.
