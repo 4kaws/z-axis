@@ -28,8 +28,11 @@ function findBinary({ setting, extensionPath, platform, exists }) {
   return candidates.find((c) => exists(c)) || 'zaxis';
 }
 
-/** Arguments for one `zaxis search --json` run. */
-function searchArgs({ question, lang, license, limit, sources, engine, cursor }) {
+/**
+ * Arguments for one `zaxis search --json` run. With stuck, the local model
+ * at modelUrl reads the code (sent on stdin) and the question.
+ */
+function searchArgs({ question, lang, license, limit, sources, engine, cursor, stuck, modelUrl, model, modelTimeout }) {
   const args = ['search', '--json', '--limit', String(limit || 30), '--license', license || 'any'];
   if (lang && lang !== 'plaintext') {
     args.push('--lang', lang);
@@ -43,8 +46,55 @@ function searchArgs({ question, lang, license, limit, sources, engine, cursor })
     // function around the cursor from it, and nothing leaves the computer.
     args.push('--context', '-', '--cursor', String(cursor));
   }
+  if (stuck) {
+    args.push('--stuck');
+    if (modelUrl) args.push('--model-url', modelUrl);
+    if (model) args.push('--model', model);
+    if (modelTimeout > 0) args.push('--model-timeout', `${modelTimeout}s`);
+  }
   args.push('--', question);
   return args;
+}
+
+/** Arguments that load the local model and say whether it answers. */
+function checkModelArgs({ modelUrl, model }) {
+  const args = ['check-model', '--json'];
+  if (modelUrl) args.push('--model-url', modelUrl);
+  if (model) args.push('--model', model);
+  return args;
+}
+
+/** What `zaxis check-model --json` printed, as { ok, ms, error }. */
+function parseCheck(stdout, stderr) {
+  try {
+    const data = JSON.parse(stdout);
+    if (data && typeof data === 'object') return { ok: Boolean(data.ok), ms: data.ms || 0, error: data.error || '' };
+  } catch (_) {
+    // fall through
+  }
+  return { ok: false, ms: 0, error: String(stderr || '').trim() || 'zaxis check-model printed nothing' };
+}
+
+/**
+ * What the picker header says in "I'm stuck here" mode. The model's words
+ * are labelled as the model's; they never go into the code.
+ */
+function stuckView(report, modelName, check) {
+  const name = (report && report.model) || modelName || 'local model';
+  const view = { label: `Local model · ${name}`, summary: '', constraints: '', fallback: '', detail: '' };
+  if (!report) {
+    if (check && check.error) view.fallback = check.error;
+    else if (check && check.ok) view.summary = 'Ready. Say which step you’re stuck on.';
+    else view.summary = 'Loading the model…';
+    return view;
+  }
+  view.summary = report.summary || '';
+  view.constraints = (report.constraints || []).join(' · ');
+  view.fallback = report.fallback || '';
+  const lines = [`Searched: ${(report.searched || []).join(' | ')}`];
+  for (const d of report.dropped || []) lines.push(`Kept on this computer: “${d.phrasing}” (${d.reason})`);
+  view.detail = lines.join('\n');
+  return view;
 }
 
 /** Parse what zaxis printed. It prints JSON even when every source failed. */
@@ -52,7 +102,7 @@ function parseResult(stdout) {
   try {
     const data = JSON.parse(stdout);
     if (data && typeof data === 'object') {
-      return { snippets: data.snippets || [], errors: data.errors || [], context: data.context || null };
+      return { snippets: data.snippets || [], errors: data.errors || [], context: data.context || null, stuck: data.stuck || null };
     }
   } catch (_) {
     // fall through
@@ -207,6 +257,9 @@ module.exports = {
   nextLicense,
   findBinary,
   searchArgs,
+  checkModelArgs,
+  parseCheck,
+  stuckView,
   parseResult,
   commentLine,
   wantsCredit,

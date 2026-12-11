@@ -328,6 +328,32 @@ function! s:run() abort
   call zaxis#fetch('x', {}, 'any', {res, ... -> add(got, a:000)})
   call s:check(len(got) == 1 && got[0][0] =~# "can't find zaxis-not-installed-anywhere", 'a missing zaxis says how to set g:zaxis.cmd')
 
+  " I'm stuck here -------------------------------------------------------
+  call s:check(exists(':ZAxisStuck') == 2, ':ZAxisStuck is defined')
+  call s:check(zaxis#local_model() is v:null && zaxis#stuck('make fib fast') == {}, ':ZAxisStuck does nothing until the local model is turned on')
+  let s:stuck_res = deepcopy(s:fixture)
+  let s:stuck_res.stuck = {'model': 'gemma3:4b', 'summary': 'recursive fib(n) without a cache; asks how to make it fast',
+        \ 'notes': {'so:1:1': "print('model') keeps your recursion"}}
+  call s:buffer([''], 1)
+  let S = s:open({'stuck': 1, 'credit': 'auto', 'fetch': {license, Done -> Done(s:stuck_res)}})
+  call s:check(popup_getoptions(S.list).title =~# 'local model: recursive fib(n)', 'the list title shows the model''s summary: ' . popup_getoptions(S.list).title)
+  let prev = s:text(S.prev)
+  let note_at = match(prev, 'local model: print(''model'')')
+  call s:check(note_at >= 0 && s:has_prop(S.prev, note_at + 1, 'zaxis_model'), 'the preview shows the model''s note, marked: ' . string(prev[:4]))
+  call zaxis#picker#insert(S)
+  call s:check(getline(1, '$') == ['# ' . s:fixture.snippets[0].attribution, 'xs[::-1]', '# [3, 2, 1]'],
+        \ 'Enter inserts the code and its credit, not the model''s words: ' . string(getline(1, '$')))
+  let S = s:open({'fetch': {license, Done -> Done(s:stuck_res)}})
+  call s:check(popup_getoptions(S.list).title =~# 'reverse a list', 'the plain search keeps the question as the title')
+  call zaxis#picker#close(S)
+  let args = zaxis#args('make fib fast', {'code': 'x', 'cursor': 3, 'stuck': {'url': 'http://localhost:1234/v1', 'name': 'm', 'timeout': 9}}, 'any')
+  call s:check(join(args) =~# '--context - --cursor 3 --stuck --model-url http://localhost:1234/v1 --model m --model-timeout 9s -- make fib fast$',
+        \ 'the stuck search''s arguments: ' . join(args))
+  call s:check(index(zaxis#args('q', {}, 'any'), '--stuck') < 0, 'the plain search never uses the model')
+  let g:zaxis = {'local_model': v:true}
+  call s:check(zaxis#local_model() == {}, 'local_model: v:true means the defaults')
+  unlet g:zaxis
+
   if executable('sh')
     " A stand-in for zaxis: reads stdin and reports how much it got.
     let script = 'n=$(wc -c); printf ''{"query": "%s", "snippets": [], "errors": []}'' $n'

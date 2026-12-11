@@ -172,6 +172,63 @@ picker.insert(S3)
 out = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
 check(table.concat(out, "\n") == session.paste, "Enter inserts it without prompts or the author's words")
 
+-- "I'm stuck here": the local model's summary and notes show as its words,
+-- and only the code (with its credit) goes into the buffer.
+local NOTE = "print('model') keeps your recursion"
+local stuck_result = {
+  snippets = { fixture.snippets[1], fixture.snippets[2] },
+  stuck = {
+    model = "gemma3:4b",
+    summary = "recursive fib(n) without a cache; asks how to make it fast",
+    searched = { "make fib fast", "python memoize recursive function" },
+    notes = { ["so:1"] = NOTE },
+  },
+}
+stuck_result.snippets[1].id = "so:1"
+vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "" })
+vim.api.nvim_win_set_cursor(0, { 1, 0 })
+local S4 = picker.open({
+  query = "make fib fast", lang = "python", stuck = true,
+  target = { buf = buf, win = vim.api.nvim_get_current_win() },
+  license = "any", fetch = function(_, cb) cb(stuck_result) end,
+})
+check(vim.wo[S4.list_win].winbar:find("recursive fib(n) without a cache", 1, true) ~= nil
+  and vim.wo[S4.list_win].winbar:find("local model", 1, true) ~= nil,
+  "the list's top bar shows the model's summary as the model's: " .. vim.wo[S4.list_win].winbar)
+virt = {}
+for _, m in ipairs(vim.api.nvim_buf_get_extmarks(S4.prev_buf, -1, 0, -1, { details = true })) do
+  for _, vl in ipairs(m[4].virt_lines or {}) do
+    table.insert(virt, vl[1][1])
+  end
+end
+check(table.concat(virt, " "):gsub("%s+", " "):find("local model: " .. NOTE, 1, true) ~= nil, "the preview shows the model's note above the code")
+check(vim.api.nvim_buf_get_lines(S4.prev_buf, 0, 1, false)[1] == "xs[::-1]", "the note is not part of the code")
+picker.insert(S4)
+out = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+check(out[1] == "# " .. fixture.snippets[1].attribution and out[2] == "xs[::-1]" and #out == 2,
+  "Enter inserts the code and its credit, not the model's words: " .. table.concat(out, " | "))
+
+local S5 = picker.open({
+  query = "make fib fast", lang = "python", stuck = true,
+  target = { buf = buf, win = vim.api.nvim_get_current_win() },
+  license = "any",
+  fetch = function(_, cb) cb({ snippets = { fixture.snippets[2] }, stuck = { fallback = "The local model couldn't help (it took too long)" } }) end,
+})
+check(vim.wo[S5.list_win].winbar:find("couldn't help", 1, true) ~= nil, "a fallback says why: " .. vim.wo[S5.list_win].winbar)
+picker.close(S5)
+local S6 = picker.open({
+  query = "x", lang = "python", target = { buf = buf, win = vim.api.nvim_get_current_win() },
+  license = "any", fetch = function(_, cb) cb(stuck_result) end,
+})
+check(vim.wo[S6.list_win].winbar == "", "the plain search has no model bar")
+picker.close(S6)
+
+local zaxis = require("zaxis")
+local args = zaxis.args("make fib fast", { lang = "python", code = "x", cursor = 3, stuck = { url = "http://localhost:1234/v1", name = "m", timeout = 9 } })
+check(table.concat(args, " "):find("--context - --cursor 3 --stuck --model-url http://localhost:1234/v1 --model m --model-timeout 9s -- make fib fast", 1, true) ~= nil,
+  "the stuck search's arguments: " .. table.concat(args, " "))
+check(not table.concat(zaxis.args("q", { lang = "python" }), " "):find("--stuck", 1, true), "the plain search never uses the model")
+
 if failures > 0 then
   io.stdout:write(failures .. " failed\n")
   os.exit(1)

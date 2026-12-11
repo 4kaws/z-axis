@@ -42,7 +42,10 @@
       if (document.activeElement !== q || !q.value.trim()) q.value = s.question;
     }
     langEl.textContent = s.lang && s.lang !== 'plaintext' ? s.lang : '';
-    ctxEl.textContent = s.context || '';
+    q.placeholder = s.mode === 'stuck'
+      ? 'Which step are you stuck on? e.g. making my fibonacci fast'
+      : 'Ask a coding question and press Enter';
+    renderHeader(s);
     if (![...licenseSel.options].some((o) => o.value === s.license)) {
       licenseSel.append(new Option(s.license, s.license));
     }
@@ -62,6 +65,28 @@
     return state && Object.values(state.groups).some((g) => g.loading);
   }
 
+  // The line under the question: what zaxis read from your file, or in
+  // "I'm stuck here" what the local model made of the situation, labelled
+  // as the model's words.
+  function renderHeader(s) {
+    ctxEl.textContent = '';
+    ctxEl.classList.toggle('model', s.mode === 'stuck');
+    if (s.mode !== 'stuck' || !s.stuck) {
+      ctxEl.textContent = s.context || '';
+      ctxEl.title = 'zaxis read this from the file you’re in. Your code stays on your computer.';
+      return;
+    }
+    const st = s.stuck;
+    ctxEl.append(el('span', 'who', st.label));
+    if (st.summary) ctxEl.append(document.createTextNode(st.summary));
+    if (st.constraints) ctxEl.append(el('div', 'sub', `Fits when: ${st.constraints}`));
+    if (st.fallback) ctxEl.append(el('div', 'sub warn', st.fallback));
+    ctxEl.title = [
+      'Written by a model on your computer. It reads the code around your cursor, finds and orders snippets, and never writes code.',
+      st.detail,
+    ].filter(Boolean).join('\n');
+  }
+
   // The list ---------------------------------------------------------------
 
   function renderList() {
@@ -69,6 +94,7 @@
     list.textContent = '';
     rows = [];
     const groups = [
+      ['stuck', null, 'Reading your code with the local model, then searching', 'No snippets found.'],
       ['main', null, 'Searching Stack Overflow', 'No snippets found on Stack Overflow.'],
       ['web', 'Docs, tutorials and blogs', 'Searching the web', 'No code found on other sites.'],
     ];
@@ -88,7 +114,8 @@
     list.scrollTop = top;
     mark(false);
     renderPreview();
-    vscode.postMessage({ type: 'rendered', count: rows.length, selected, context: ctxEl.textContent });
+    const cur = current();
+    vscode.postMessage({ type: 'rendered', count: rows.length, selected, context: ctxEl.textContent, note: cur ? cur.note : '' });
   }
 
   function badge(v) {
@@ -104,6 +131,11 @@
     meta.append(badge(v));
     if (v.votes) meta.append(el('span', 'votes', v.votes));
     meta.append(el('span', 'src', v.source));
+    if (v.note) {
+      const fit = el('span', 'fit', '✦ fits');
+      fit.title = 'The local model picked this one for your code';
+      meta.append(fit);
+    }
     r.append(meta);
     if (v.firstLine) r.append(el('div', 'first', v.firstLine));
     r.addEventListener('click', () => {
@@ -180,6 +212,14 @@
       ? 'Insert adds a one-line credit comment above the code, as its license asks.'
       : mode === 'never' ? 'Insert adds no credit comment (your setting).'
         : 'Free to use: insert adds no credit comment.'));
+
+    if (v.note) {
+      // The model's words, apart from the code and the credit line: never inserted or copied.
+      const note = el('div', 'model-note');
+      note.title = 'Written by the model on your computer. It is not part of the code and is never inserted or copied.';
+      note.append(el('span', 'who', 'Local model: '), document.createTextNode(v.note));
+      head.append(note);
+    }
 
     const actions = el('div', 'actions');
     actions.append(button('Insert', 'Enter', 'insert', true), button('Copy', 'C', 'copy'), button('Open page', 'O', 'open'));

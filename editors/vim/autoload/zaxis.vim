@@ -18,6 +18,13 @@
 "     \                      " 'brave' or 'claude' (an AI model, optional)
 "     \ 'context': v:true,   " fit results to the libraries used near the
 "     \                      " cursor; the buffer stays on your computer
+"     \ 'local_model': v:false, " :ZAxisStuck, "I'm stuck here": a model on
+"     \                      " your own computer (Ollama, LM Studio or
+"     \                      " llama-server) reads the code around the
+"     \                      " cursor and puts the snippets that fit first.
+"     \                      " It never writes code. v:true for the
+"     \                      " defaults, or {'url': 'http://localhost:11434/v1',
+"     \                      " 'name': 'qwen2.5-coder:7b', 'timeout': 20}
 "     \ }
 
 let s:save_cpo = &cpo
@@ -30,6 +37,7 @@ let s:defaults = {
       \ 'credit': 'auto',
       \ 'web': v:false,
       \ 'context': v:true,
+      \ 'local_model': v:false,
       \ }
 
 " The settings: g:zaxis over the defaults.
@@ -71,8 +79,66 @@ function! zaxis#args(query, opts, license) abort
   if type(get(a:opts, 'code', v:null)) == v:t_string && get(a:opts, 'cursor', 0) > 0
     call extend(args, ['--context', '-', '--cursor', printf('%d', a:opts.cursor)])
   endif
+  let lm = get(a:opts, 'stuck', v:null)
+  if type(lm) == v:t_dict
+    call extend(args, ['--stuck'] + s:model_args(lm))
+    if get(lm, 'timeout', 0) > 0
+      call extend(args, ['--model-timeout', printf('%ds', lm.timeout)])
+    endif
+  endif
   call extend(args, ['--', a:query])
   return args
+endfunction
+
+function! s:model_args(lm) abort
+  let args = []
+  if type(get(a:lm, 'url', 0)) == v:t_string
+    call extend(args, ['--model-url', a:lm.url])
+  endif
+  if type(get(a:lm, 'name', 0)) == v:t_string
+    call extend(args, ['--model', a:lm.name])
+  endif
+  return args
+endfunction
+
+" The local model's settings, or v:null when "I'm stuck here" is off.
+function! zaxis#local_model() abort
+  let lm = zaxis#config().local_model
+  if type(lm) == v:t_dict
+    return lm
+  endif
+  return (type(lm) == v:t_bool || type(lm) == v:t_number) && lm ? {} : v:null
+endfunction
+
+" Load the local model in the background while the question is typed (a
+" first load from disk can be slow), and say early if it isn't there.
+function! zaxis#warm(lm) abort
+  let args = s:command(zaxis#config()) + ['check-model', '--json'] + s:model_args(a:lm)
+  if !executable(args[0])
+    return
+  endif
+  let out = []
+  try
+    call job_start(args, {'in_io': 'null', 'out_mode': 'raw',
+          \ 'out_cb': {ch, msg -> add(out, msg)},
+          \ 'exit_cb': {job, status -> s:warmed(out, status)}})
+  catch
+  endtry
+endfunction
+
+function! s:warmed(out, status) abort
+  if a:status == 0
+    return
+  endif
+  try
+    let res = json_decode(join(a:out, ''))
+  catch
+    let res = {}
+  endtry
+  let msg = type(res) == v:t_dict ? get(res, 'error', '') : ''
+  echohl WarningMsg
+  echomsg 'zaxis: local model: ' . (type(msg) == v:t_string && msg !=# '' ? msg : 'no answer')
+  echohl None
 endfunction
 
 " Run the core without blocking. Calls Done(result) when it printed JSON,
@@ -166,11 +232,13 @@ function! s:finish(ctx, failure) abort
 endfunction
 
 " :ZAxis [question]. With no question, ask for one. Returns the picker's
-" state (for tests), or {} when nothing was searched.
+" state (for tests), or {} when nothing was searched. A second argument,
+" the local model's settings, makes it "I'm stuck here" (see zaxis#stuck).
 function! zaxis#search(...) abort
   let query = trim(a:0 ? a:1 : '')
+  let lm = a:0 > 1 ? a:2 : v:null
   if query ==# ''
-    let query = trim(input('Find code: '))
+    let query = trim(input(type(lm) == v:t_dict ? 'Stuck on which step? ' : 'Find code: '))
     redraw
     if query ==# ''
       return {}
@@ -178,9 +246,13 @@ function! zaxis#search(...) abort
   endif
   let cfg = zaxis#config()
   let opts = {'lang': &filetype, 'limit': cfg.limit}
-  if cfg.context
+  " :ZAxisStuck is asked to read the code, so it does even with context off.
+  if cfg.context || type(lm) == v:t_dict
     let opts.code = join(getline(1, '$'), "\n")
     let opts.cursor = line('.')
+  endif
+  if type(lm) == v:t_dict
+    let opts.stuck = lm
   endif
   return zaxis#picker#open({
         \ 'query': query,
@@ -188,8 +260,26 @@ function! zaxis#search(...) abort
         \ 'target': {'buf': bufnr('%'), 'win': win_getid()},
         \ 'license': cfg.license,
         \ 'credit': cfg.credit,
+        \ 'stuck': type(lm) == v:t_dict,
         \ 'fetch': function('zaxis#fetch', [query, opts]),
         \ })
+endfunction
+
+" :ZAxisStuck [question]: "I'm stuck here". A model on this computer reads
+" the code around the cursor and the question, and puts what fits first.
+function! zaxis#stuck(...) abort
+  let lm = zaxis#local_model()
+  if type(lm) != v:t_dict
+    echohl WarningMsg
+    echomsg "zaxis: :ZAxisStuck uses a model running on your own computer (Ollama, LM Studio or llama-server). Turn it on with let g:zaxis = {'local_model': v:true}"
+    echohl None
+    return {}
+  endif
+  let query = trim(a:0 ? a:1 : '')
+  if query ==# ''
+    call zaxis#warm(lm)
+  endif
+  return zaxis#search(query, lm)
 endfunction
 
 let &cpo = s:save_cpo

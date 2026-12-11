@@ -35,6 +35,7 @@ let picker = null; // the open picker, if any
 function activate(context) {
   context.subscriptions.push(
     vscode.commands.registerCommand('zaxis.search', (arg) => search(context, arg)),
+    vscode.commands.registerCommand('zaxis.stuck', (arg) => stuck(context, arg)),
     vscode.commands.registerCommand('zaxis.setKey', () => setKey(context)),
     { dispose: () => picker && picker.close() },
   );
@@ -51,7 +52,7 @@ function deactivate() {
 }
 
 /** Open the picker beside the editor; ask right away when a question is given or selected. */
-function search(context, arg) {
+function search(context, arg, mode = 'search') {
   const editor = usable(vscode.window.activeTextEditor) || (picker && picker.target) || null;
   let question = arg && typeof arg.question === 'string' ? arg.question.trim() : '';
   if (!question && editor && !editor.selection.isEmpty) {
@@ -60,8 +61,32 @@ function search(context, arg) {
   }
   if (!picker || picker.disposed) picker = new Picker(context, editor);
   else if (editor) picker.target = editor;
+  picker.setMode(mode);
   picker.show(question);
   return picker;
+}
+
+const HOW_STUCK_WORKS = 'https://github.com/4kaws/z-axis#im-stuck-here-optional-local-ai';
+
+/**
+ * "I'm stuck here": the same picker, but a model on this computer reads the
+ * code around the cursor and the question, and puts the snippets that fit
+ * first. It's off until you turn it on.
+ */
+async function stuck(context, arg) {
+  if (!settings().get('localModel.enabled', false)) {
+    const on = 'Turn it on';
+    const how = 'How it works';
+    const pick = await vscode.window.showInformationMessage(
+      '“I\'m stuck here” uses an AI model running on your own computer (Ollama, LM Studio or llama.cpp) to read the '
+      + 'code around the cursor and pick the snippets that fit it. Your code goes only to that model, and it never writes code.',
+      on, how,
+    );
+    if (pick === how) vscode.env.openExternal(vscode.Uri.parse(HOW_STUCK_WORKS));
+    if (pick !== on) return null;
+    await settings().update('localModel.enabled', true, vscode.ConfigurationTarget.Global);
+  }
+  return search(context, arg, 'stuck');
 }
 
 /** An editor code can be inserted into (not an output pane or the like). */
@@ -83,6 +108,10 @@ class Picker {
     this.ready = false;
     this.disposed = false;
     this.done = Promise.resolve();
+    this.mode = 'search'; // or 'stuck': the local model reads the code and reorders
+    this.stuckReport = null; // what the local model said about the last search
+    this.modelCheck = null; // { ok, ms, error } once the warm-up answered
+    this.warming = null;
 
     const media = vscode.Uri.joinPath(context.extensionUri, 'media');
     this.panel = vscode.window.createWebviewPanel(
@@ -103,6 +132,46 @@ class Picker {
 
   get lang() {
     return this.target ? this.target.document.languageId : '';
+  }
+
+  /** Switch between the plain search and "I'm stuck here". */
+  setMode(mode) {
+    if (mode === this.mode) {
+      // Again: the server may have started since, or unloaded an idle model.
+      const stale = !this.modelCheck || !this.modelCheck.ok || Date.now() - this.modelCheckAt > 4 * 60 * 1000;
+      if (mode === 'stuck' && stale) this.warmUp();
+      return;
+    }
+    this.mode = mode;
+    this.run++;
+    for (const child of this.children) child.kill();
+    this.children.clear();
+    this.groups = {};
+    this.stuckReport = null;
+    this.question = '';
+    this.searchId++;
+    if (mode === 'stuck') this.warmUp();
+    this.post();
+  }
+
+  /**
+   * Load the local model while the question is typed: the first load from
+   * disk can take a while. Its answer also says early when the model is
+   * missing or the server isn't running.
+   */
+  warmUp() {
+    if (this.warming) return;
+    const cfg = settings();
+    this.modelCheck = null;
+    const bin = this.binary(cfg);
+    const args = core.checkModelArgs({ modelUrl: cfg.get('localModel.url', ''), model: cfg.get('localModel.name', '') });
+    this.warming = cp.execFile(bin, args, { windowsHide: true, timeout: 180000 }, (err, stdout, stderr) => {
+      this.warming = null;
+      if (this.disposed) return;
+      this.modelCheck = core.parseCheck(stdout, stderr || (err && err.code === 'ENOENT' ? `Couldn't run “${bin}”.` : ''));
+      this.modelCheckAt = Date.now();
+      this.post();
+    });
   }
 
   show(question) {
@@ -181,7 +250,7 @@ class Picker {
     this.searchId++;
     for (const child of this.children) child.kill();
     this.children.clear();
-    this.panel.title = `Z-Axis: ${this.question}`;
+    this.panel.title = this.mode === 'stuck' ? `Z-Axis (stuck): ${this.question}` : `Z-Axis: ${this.question}`;
     this.done = this.search(run);
     return this.done;
   }
@@ -192,18 +261,31 @@ class Picker {
     if (run !== this.run || this.disposed) return;
     const hasGitHub = Boolean(env.GITHUB_TOKEN || env.ZAXIS_GITHUB_TOKEN);
     const engine = cfg.get('webSearch', 'duckduckgo');
-    const runs = [{ name: 'main', sources: hasGitHub ? 'stackoverflow,github' : 'stackoverflow' }];
-    if (engine && engine !== 'off') runs.push({ name: 'web', sources: 'web', engine });
+    const stuckMode = this.mode === 'stuck';
+    let runs;
+    if (stuckMode) {
+      // One run over every source, so the model ranks all the results together.
+      const sources = ['stackoverflow'];
+      if (hasGitHub) sources.push('github');
+      if (engine && engine !== 'off') sources.push('web');
+      runs = [{ name: 'stuck', sources: sources.join(','), engine: engine !== 'off' ? engine : '' }];
+    } else {
+      runs = [{ name: 'main', sources: hasGitHub ? 'stackoverflow,github' : 'stackoverflow' }];
+      if (engine && engine !== 'off') runs.push({ name: 'web', sources: 'web', engine });
+    }
     this.groups = {};
+    this.stuckReport = null;
     for (const r of runs) this.groups[r.name] = { loading: true, snippets: [], errors: [] };
     this.post();
 
     const lang = this.lang;
     // The file you're in, so zaxis can fit the search to it: the libraries
-    // used near the cursor and the function you're in. It stays local.
+    // used near the cursor and the function you're in. It stays local; in
+    // "I'm stuck here" it also goes to the model on this computer, which is
+    // what that command is for.
     let code = null;
     let cursor = 0;
-    if (cfg.get('useContext', true) && this.target && !this.target.document.isClosed) {
+    if ((stuckMode || cfg.get('useContext', true)) && this.target && !this.target.document.isClosed) {
       code = this.target.document.getText().slice(0, 2 << 20);
       cursor = this.target.selection.active.line + 1;
     }
@@ -217,11 +299,16 @@ class Picker {
         sources: r.sources,
         engine: r.engine,
         cursor,
+        stuck: stuckMode,
+        modelUrl: cfg.get('localModel.url', ''),
+        model: cfg.get('localModel.name', ''),
+        modelTimeout: cfg.get('localModel.timeout', 20),
       });
       const res = await this.exec(cfg, args, env, code);
       if (run !== this.run || this.disposed) return;
       this.groups[r.name] = { loading: false, ...res };
       if (res.context) this.codeContext = res.context;
+      if (res.stuck) this.stuckReport = res.stuck;
       this.post();
     }));
   }
@@ -238,13 +325,17 @@ class Picker {
     return env;
   }
 
-  exec(cfg, args, env, input) {
-    const bin = core.findBinary({
+  binary(cfg) {
+    return core.findBinary({
       setting: cfg.get('path', ''),
       extensionPath: this.context.extensionPath,
       platform: process.platform,
       exists: (p) => fs.existsSync(p),
     });
+  }
+
+  exec(cfg, args, env, input) {
+    const bin = this.binary(cfg);
     return new Promise((resolve) => {
       const child = cp.execFile(bin, args, { env, maxBuffer: 32 << 20, windowsHide: true, timeout: 120000 },
         (err, stdout, stderr) => {
@@ -255,7 +346,7 @@ class Picker {
           if (err && err.code === 'ENOENT') {
             msg = `Couldn't run “${bin}”. Build zaxis (go build -o bin/zaxis.exe ./cmd/zaxis) or set the zaxis.path setting.`;
           }
-          resolve({ snippets: [], errors: [{ source: 'zaxis', error: msg }], context: null });
+          resolve({ snippets: [], errors: [{ source: 'zaxis', error: msg }], context: null, stuck: null });
         });
       if (child.stdin) {
         child.stdin.on('error', () => {}); // zaxis may exit before reading it all
@@ -268,18 +359,24 @@ class Picker {
   /** Send everything the page shows. */
   post() {
     if (!this.ready || this.disposed) return;
+    const cfg = settings();
+    const notes = (this.stuckReport && this.stuckReport.notes) || {};
     const groups = {};
     for (const [name, g] of Object.entries(this.groups)) {
-      groups[name] = { loading: g.loading, items: g.snippets.map(core.view), errors: g.errors };
+      // The model's note travels next to the result, never inside its code.
+      const items = g.snippets.map((s) => ({ ...core.view(s), note: notes[s.id] || '' }));
+      groups[name] = { loading: g.loading, items, errors: g.errors };
     }
     this.panel.webview.postMessage({
       type: 'state',
       searchId: this.searchId,
+      mode: this.mode,
       question: this.question,
       lang: this.lang,
       license: this.license,
-      credit: settings().get('credit', 'auto'),
+      credit: cfg.get('credit', 'auto'),
       context: core.contextLine(this.codeContext),
+      stuck: this.mode === 'stuck' ? core.stuckView(this.stuckReport, cfg.get('localModel.name', ''), this.modelCheck) : null,
       groups,
     });
   }
@@ -293,6 +390,7 @@ class Picker {
     this.disposed = true;
     for (const child of this.children) child.kill();
     this.children.clear();
+    if (this.warming) this.warming.kill();
     for (const s of this.subscriptions) s.dispose();
     if (picker === this) picker = null;
   }

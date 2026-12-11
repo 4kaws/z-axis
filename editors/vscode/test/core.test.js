@@ -42,9 +42,9 @@ test('search arguments put the question last, after --', () => {
 });
 
 test('parses zaxis output, including a run where every source failed', () => {
-  assert.deepEqual(core.parseResult('{"query":"q","snippets":[{"id":"a"}]}'), { snippets: [{ id: 'a' }], errors: [], context: null });
+  assert.deepEqual(core.parseResult('{"query":"q","snippets":[{"id":"a"}]}'), { snippets: [{ id: 'a' }], errors: [], context: null, stuck: null });
   assert.deepEqual(core.parseResult('{"snippets":null,"errors":[{"source":"web","error":"x"}]}'),
-    { snippets: [], errors: [{ source: 'web', error: 'x' }], context: null });
+    { snippets: [], errors: [{ source: 'web', error: 'x' }], context: null, stuck: null });
   assert.deepEqual(core.parseResult('{"snippets":[],"context":{"focus":"pandas"}}').context, { focus: 'pandas' });
   assert.equal(core.parseResult('panic: oops'), null);
   assert.equal(core.parseResult(''), null);
@@ -133,4 +133,49 @@ test('inserts console sessions without their prompts, and shows the words around
   assert.equal(core.pasteCode(plain), 'xs.reverse()');
   assert.equal(core.view(plain).console, false);
   assert.equal(core.view(plain).textBefore, '');
+});
+
+test('"I\'m stuck here" adds the local model to the search, after the context', () => {
+  const args = core.searchArgs({
+    question: 'make fib fast', lang: 'python', license: 'any', limit: 30, sources: 'stackoverflow,web', engine: 'duckduckgo',
+    cursor: 7, stuck: true, modelUrl: 'http://localhost:11434/v1', model: 'gemma3:4b', modelTimeout: 20,
+  });
+  assert.deepEqual(args.slice(-13), [
+    '--context', '-', '--cursor', '7',
+    '--stuck', '--model-url', 'http://localhost:11434/v1', '--model', 'gemma3:4b', '--model-timeout', '20s',
+    '--', 'make fib fast',
+  ]);
+  const plain = core.searchArgs({ question: 'q', lang: 'python', sources: 'stackoverflow', cursor: 3 });
+  assert.ok(!plain.includes('--stuck') && !plain.includes('--model'), 'the plain search never uses a model');
+  assert.deepEqual(core.checkModelArgs({ modelUrl: 'http://localhost:1234/v1', model: 'm' }),
+    ['check-model', '--json', '--model-url', 'http://localhost:1234/v1', '--model', 'm']);
+  assert.deepEqual(core.checkModelArgs({}), ['check-model', '--json']);
+});
+
+test('reads the warm-up answer', () => {
+  assert.deepEqual(core.parseCheck('{"ok":true,"ms":812}'), { ok: true, ms: 812, error: '' });
+  assert.deepEqual(core.parseCheck('{"ok":false,"error":"model not installed"}'), { ok: false, ms: 0, error: 'model not installed' });
+  assert.equal(core.parseCheck('', 'zaxis: boom\n').error, 'zaxis: boom');
+});
+
+test('the stuck header labels the model\'s words as the model\'s', () => {
+  assert.equal(core.stuckView(null, 'gemma3:4b', null).summary, 'Loading the model…');
+  assert.equal(core.stuckView(null, 'gemma3:4b', { ok: true }).label, 'Local model · gemma3:4b');
+  assert.equal(core.stuckView(null, 'm', { ok: false, error: 'no model' }).fallback, 'no model');
+  const v = core.stuckView({
+    model: 'qwen2.5-coder:7b', summary: 'recursive fib(n) without a cache', constraints: ['keep it recursive', 'Python 3'],
+    searched: ['make fib fast', 'python memoize recursive function'], dropped: [{ phrasing: 'acme fib', reason: 'uses "acme" from your code' }],
+    fallback: '',
+  }, 'ignored', null);
+  assert.equal(v.label, 'Local model · qwen2.5-coder:7b');
+  assert.equal(v.summary, 'recursive fib(n) without a cache');
+  assert.equal(v.constraints, 'keep it recursive · Python 3');
+  assert.match(v.detail, /Searched: make fib fast \| python memoize recursive function/);
+  assert.match(v.detail, /Kept on this computer: “acme fib” \(uses "acme" from your code\)/);
+});
+
+test('parses the model report next to the snippets', () => {
+  const r = core.parseResult('{"snippets":[{"id":"a","code":"x"}],"stuck":{"summary":"s","notes":{"a":"fits"}}}');
+  assert.deepEqual(r.stuck, { summary: 's', notes: { a: 'fits' } });
+  assert.equal(core.pasteCode(r.snippets[0]), 'x', 'the note is not part of the code');
 });

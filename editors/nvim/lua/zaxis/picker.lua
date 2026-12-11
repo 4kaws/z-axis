@@ -172,9 +172,20 @@ local function render_preview(S)
   vim.api.nvim_buf_clear_namespace(S.prev_buf, ns, 0, -1)
   local w = vim.api.nvim_win_get_width(S.prev_win)
   local above = 0
-  if type(item.text_before) == "string" and item.text_before ~= "" then
-    local v = prose_lines(item.text_before, w)
+  local v = {}
+  -- The local model's note on why this fits: its words, never the code's.
+  local note = P.note(S, item)
+  if note then
+    for i, l in ipairs(wrap("local model: " .. note, math.max(10, w - 3))) do
+      table.insert(v, { { (i == 1 and "✦ " or "  ") .. l, "DiagnosticInfo" } })
+    end
     table.insert(v, { { " " } })
+  end
+  if type(item.text_before) == "string" and item.text_before ~= "" then
+    vim.list_extend(v, prose_lines(item.text_before, w))
+    table.insert(v, { { " " } })
+  end
+  if #v > 0 then
     vim.api.nvim_buf_set_extmark(S.prev_buf, ns, 0, 0, { virt_lines = v, virt_lines_above = true })
     above = #v
   end
@@ -212,8 +223,37 @@ local function render_preview(S)
   end
 end
 
+--- The local model's note on item, in "I'm stuck here", or nil.
+function P.note(S, item)
+  local notes = S.opts.stuck and type(S.stuck) == "table" and S.stuck.notes
+  local n = type(notes) == "table" and item.id and notes[item.id]
+  return type(n) == "string" and n ~= "" and n or nil
+end
+
+--- In "I'm stuck here", the list's top line says what the local model made
+--- of the situation, marked as the model's words.
+local function render_header(S)
+  if not S.opts.stuck or not valid(S.list_win) then
+    return
+  end
+  local esc = function(t) return (tostring(t):gsub("%%", "%%%%")) end
+  local st = S.stuck
+  local bar
+  if S.loading then
+    bar = "%#DiagnosticInfo# ✦ local model: %#Comment#reading your code, then searching…"
+  elseif type(st) == "table" and type(st.summary) == "string" and st.summary ~= "" then
+    bar = "%#DiagnosticInfo# ✦ local model: %#Normal#" .. esc(st.summary)
+  elseif type(st) == "table" and type(st.fallback) == "string" and st.fallback ~= "" then
+    bar = "%#DiagnosticWarn# ✦ " .. esc(st.fallback)
+  else
+    bar = ""
+  end
+  vim.wo[S.list_win].winbar = bar
+end
+
 local function render_list(S)
   vim.api.nvim_buf_clear_namespace(S.list_buf, ns, 0, -1)
+  render_header(S)
   local footer
   if S.loading then
     set_lines(S.list_buf, { "", "  Searching the web…" })
@@ -362,7 +402,7 @@ function P.open_source(S)
 end
 
 function P.load(S)
-  S.loading, S.items = true, {}
+  S.loading, S.items, S.stuck = true, {}, nil
   render_list(S)
   local token = {}
   S.token = token
@@ -375,6 +415,10 @@ function P.load(S)
       vim.notify("zaxis: " .. err, vim.log.levels.ERROR)
     else
       S.items = res.snippets or {}
+      S.stuck = res.stuck
+      if type(S.stuck) == "table" and type(S.stuck.fallback) == "string" and S.stuck.fallback ~= "" then
+        vim.notify("zaxis: " .. S.stuck.fallback, vim.log.levels.WARN)
+      end
       for _, e in ipairs(res.errors or {}) do
         vim.notify(("zaxis: %s: %s"):format(e.source, e.error), vim.log.levels.WARN)
       end
@@ -405,7 +449,8 @@ end
 -- Opening ------------------------------------------------------------------
 
 ---@param opts { query: string, lang: string, target: { buf: integer, win: integer },
----  license: string, credit?: "auto"|"always"|"never", fetch: fun(license: string, cb: fun(res: table|nil, err: string|nil)) }
+---  license: string, credit?: "auto"|"always"|"never", stuck?: boolean,
+---  fetch: fun(license: string, cb: fun(res: table|nil, err: string|nil)) }
 ---@return table state, for tests
 function P.open(opts)
   local S = { opts = opts, items = {}, license = opts.license or "any", loading = true }
