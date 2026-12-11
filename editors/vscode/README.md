@@ -6,6 +6,8 @@ Ask a coding question and pick from real snippets on Stack Overflow, in
 documentation, tutorials and blogs, each with its **source, author and
 license**. Nothing is generated, and no AI model or API key is needed.
 
+![Ask “flatten a list of lists”, pick an answer from Stack Overflow, and it goes into the file with a credit line, as its CC BY-SA license asks](https://raw.githubusercontent.com/4kaws/z-axis/main/docs/demo.gif)
+
 ## Use it
 
 Press **Ctrl+Alt+Z** (**Cmd+Alt+Z** on a Mac), or right-click in a file and

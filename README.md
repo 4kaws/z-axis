@@ -2,6 +2,8 @@
 
 Find code that people wrote, not code a model made up.
 
+![In VS Code: ask “flatten a list of lists”, pick an answer from Stack Overflow, and it goes into the file with a credit line, as its CC BY-SA license asks](docs/demo.gif)
+
 Z-Axis searches Stack Overflow, GitHub, documentation and blogs from your
 editor and shows real snippets in a quick picker, each with its **source,
 author and license**. Insert one, and when its license asks for credit, a
