@@ -21,6 +21,7 @@ type Library struct {
 	Near    int      `json:"near"`              // uses near the cursor
 	Uses    int      `json:"uses"`              // uses in the whole file
 	std     bool     // part of the language's standard library
+	module  string   // as the code names it: "cv2", "react-dom"
 }
 
 // Context is what the code around the cursor says about a question.
@@ -85,7 +86,7 @@ func Read(code string, cursor int, langID string) Context {
 	if cursor <= 0 {
 		cursor = len(lines)
 	}
-	ctx.Function = enclosingFunction(lines, cursor)
+	ctx.Function, _ = enclosingFunction(lines, cursor)
 	for _, w := range query.Words(ctx.Function) {
 		if !generic[w] && len(w) > 2 {
 			ctx.Words = append(ctx.Words, w)
@@ -135,7 +136,7 @@ func imports(code, langID string) []Library {
 			return
 		}
 		byName[name] = len(libs)
-		libs = append(libs, Library{Name: name, Tag: tag, Aliases: appendNew(nil, aliases...), std: std})
+		libs = append(libs, Library{Name: name, Tag: tag, Aliases: appendNew(nil, aliases...), std: std, module: module})
 	}
 
 	switch langID {
@@ -296,18 +297,44 @@ func appendNew(list []string, items ...string) []string {
 }
 
 // enclosingFunction finds the nearest function definition at or above the
-// cursor, within 80 lines.
-func enclosingFunction(lines []string, cursor int) string {
+// cursor, within 80 lines, and its line (from 1).
+func enclosingFunction(lines []string, cursor int) (string, int) {
 	for i := min(cursor, len(lines)) - 1; i >= 0 && i >= cursor-80; i-- {
 		if m := funcDef.FindStringSubmatch(lines[i]); m != nil {
 			for _, g := range m[1:] {
 				if g != "" {
-					return g
+					return g, i + 1
 				}
 			}
 		}
 	}
-	return ""
+	return "", 0
+}
+
+// FunctionAt returns the function the cursor is in and the line where its
+// definition starts (from 1), or "" and 0. cursor 0 means the end of the file.
+func FunctionAt(code string, cursor int) (string, int) {
+	lines := strings.Split(strings.ReplaceAll(code, "\r\n", "\n"), "\n")
+	if cursor <= 0 {
+		cursor = len(lines)
+	}
+	return enclosingFunction(lines, cursor)
+}
+
+// Imported lists the names that the file's imports make public knowledge:
+// every module it imports (standard library or not, as written and as
+// people search for it) and the names it takes from standard-library
+// modules ("lru_cache" from functools). Names taken from other modules
+// aren't listed: they could be the project's own.
+func Imported(code, langID string) []string {
+	var out []string
+	for _, lib := range imports(code, langID) {
+		out = appendNew(out, lib.Name, lib.Tag, lib.module)
+		if lib.std {
+			out = appendNew(out, lib.Aliases...)
+		}
+	}
+	return out
 }
 
 var funcDef = regexp.MustCompile(`^\s*(?:export\s+)?(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:def|func|fn|function|fun|sub)\s+(?:\([^)]*\)\s*)?(\w+)|^\s*(?:export\s+)?(?:const|let|var)\s+(\w+)\s*=\s*(?:async\s*)?(?:\([^)]*\)|\w+)\s*=>`)
