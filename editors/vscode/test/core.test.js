@@ -179,3 +179,17 @@ test('parses the model report next to the snippets', () => {
   assert.deepEqual(r.stuck, { summary: 's', notes: { a: 'fits' } });
   assert.equal(core.pasteCode(r.snippets[0]), 'x', 'the note is not part of the code');
 });
+
+// A shortcut that only works once a setting is on never reaches the
+// command, and the command is what offers to turn the setting on. So the
+// shortcuts don't depend on any setting, and the commands handle the rest.
+test('the shortcuts always reach their commands', () => {
+  const pkg = require(path.join(__dirname, '..', 'package.json'));
+  const keys = pkg.contributes.keybindings;
+  for (const command of ['zaxis.search', 'zaxis.stuck']) {
+    const binding = keys.find((k) => k.command === command);
+    assert.ok(binding, `${command} has a shortcut`);
+    assert.ok(!/\bconfig\./.test(binding.when || ''), `${command}'s shortcut depends on a setting: ${binding.when}`);
+  }
+  assert.equal(keys.find((k) => k.command === 'zaxis.stuck').key, 'ctrl+alt+shift+z');
+});

@@ -2,8 +2,10 @@
 
 Three small files, each stopped where someone gets stuck. Open one, put the
 cursor on the line given, press **Ctrl+Alt+Shift+Z** (or run **Z-Axis: I'm
-stuck here…** from the Command Palette or the right-click menu), and type
-the question.
+stuck here…** from the Command Palette, **Ctrl+Shift+P**), and type the
+question. The first time, it offers to turn the mode on. If the shortcut
+does nothing, use the Command Palette: on some keyboard layouts (AltGr,
+like Romanian or German) Ctrl+Alt types letters instead.
 
 | File | Cursor on | Ask |
 | --- | --- | --- |

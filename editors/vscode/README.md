@@ -44,7 +44,8 @@ snippets that fit your code first, with a short note on why.
 
 It never writes or changes code: snippets go in exactly as their authors
 wrote them, with their credit. Its notes stay in the panel. It's off until
-you turn on `zaxis.localModel.enabled`, and needs a model downloaded once,
+you turn on `zaxis.localModel.enabled` (the shortcut or the Command Palette
+offers to, the first time), and needs a model downloaded once,
 such as `ollama pull gemma3:4b` (3.4 GB) or `ollama pull qwen2.5-coder:7b`
 (4.7 GB).
 

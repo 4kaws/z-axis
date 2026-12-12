@@ -70,8 +70,7 @@
       {
         "command": "zaxis.stuck",
         "key": "ctrl+alt+shift+z",
-        "mac": "cmd+alt+shift+z",
-        "when": "config.zaxis.localModel.enabled"
+        "mac": "cmd+alt+shift+z"
       }
     ],
     "menus": {
