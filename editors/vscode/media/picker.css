@@ -64,6 +64,38 @@ select {
 .ctx:empty {
   display: none;
 }
+/* "I'm stuck here": the local model's reading of the situation, as its words. */
+.ctx.model::before {
+  content: '✦ ';
+  color: var(--vscode-charts-purple, #b180d7);
+}
+.ctx .who {
+  margin-right: 6px;
+  font-weight: 600;
+  color: var(--vscode-charts-purple, #b180d7);
+}
+.ctx .sub {
+  margin-top: 2px;
+  padding-left: 1.2em;
+}
+.ctx .warn {
+  color: var(--vscode-editorWarning-foreground, #cca700);
+}
+.fit {
+  color: var(--vscode-charts-purple, #b180d7);
+}
+.model-note {
+  margin-top: 8px;
+  padding: 4px 10px;
+  border-left: 3px solid var(--vscode-charts-purple, #b180d7);
+  color: var(--vscode-descriptionForeground, #9d9d9d);
+  font-style: italic;
+}
+.model-note .who {
+  font-style: normal;
+  font-weight: 600;
+  color: var(--vscode-charts-purple, #b180d7);
+}
 
 main {
   flex: 1;

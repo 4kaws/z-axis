@@ -9,6 +9,7 @@ scriptencoding utf-8
 "   ZAxisUnknown                    license unknown
 "   ZAxisVotes, ZAxisSource         the votes and SO/GH/web columns
 "   ZAxisProse                      the author's words around the code
+"   ZAxisModel                      the local model's words (:ZAxisStuck)
 
 let s:save_cpo = &cpo
 set cpo&vim
@@ -32,6 +33,7 @@ let s:PROPS = {
       \ 'zaxis_votes': 'ZAxisVotes',
       \ 'zaxis_source': 'ZAxisSource',
       \ 'zaxis_prose': 'ZAxisProse',
+      \ 'zaxis_model': 'ZAxisModel',
       \ }
 
 " Setup ----------------------------------------------------------------------
@@ -47,13 +49,14 @@ function! s:setup() abort
   hi def link ZAxisVotes Number
   hi def link ZAxisSource Comment
   hi def link ZAxisProse Comment
+  hi def link ZAxisModel Identifier
   if !has('textprop')
     return
   endif
   for [name, group] in items(s:PROPS)
     if empty(prop_type_get(name))
       " The author's words replace the code's syntax colors (combine off).
-      call prop_type_add(name, {'highlight': group, 'combine': name !=# 'zaxis_prose'})
+      call prop_type_add(name, {'highlight': group, 'combine': name !=# 'zaxis_prose' && name !=# 'zaxis_model'})
     endif
   endfor
 endfunction
@@ -264,6 +267,14 @@ function! s:render_preview(S) abort
   endif
   call add(lines, s:prop_line(s:cut(head, w), 'zaxis_prose'))
   call add(lines, {'text': ''})
+  " The local model's note on why this fits: its words, never the code's.
+  let note = zaxis#picker#note(S, item)
+  if note !=# ''
+    let wrapped = s:wrap('local model: ' . note, max([10, w - 3]))
+    call map(wrapped, 's:prop_line((v:key == 0 ? "* " : "  ") . v:val, "zaxis_model")')
+    call extend(lines, wrapped)
+    call add(lines, {'text': ''})
+  endif
   " The author's words, marked and dimmed so they're never taken for code
   " (they are never copied or inserted either).
   let before = s:prose(S, s:str(item, 'text_before'))
@@ -350,11 +361,35 @@ function! s:render_list(S) abort
     let footer = printf(' %d results %s license: %s ', len(S.items), g.dot, S.license)
   endif
   call popup_settext(S.list, rows)
-  call popup_setoptions(S.list, {'cursorline': !S.loading && !empty(S.items)})
+  call popup_setoptions(S.list, {'cursorline': !S.loading && !empty(S.items), 'title': s:list_title(S)})
   call popup_settext(S.list_foot, s:trunc(footer, S.list_w))
   let S.idx = 1
   call win_execute(S.list, 'call cursor(1, 1)')
   call s:render_preview(S)
+endfunction
+
+" The list's title: the question, or in :ZAxisStuck what the local model
+" made of the situation, marked as the model's words.
+function! s:list_title(S) abort
+  let w = a:S.list_w - 4
+  let st = get(a:S, 'stuck', {})
+  if get(a:S.opts, 'stuck', 0) && type(st) == v:t_dict
+    if a:S.loading
+      return ' ' . s:trunc('local model: reading your code' . a:S.g.more, w) . ' '
+    elseif s:str(st, 'summary') !=# ''
+      return ' ' . s:trunc('local model: ' . st.summary, w) . ' '
+    endif
+  endif
+  return ' ' . s:trunc(a:S.opts.query, w) . ' '
+endfunction
+
+" The local model's note on item, or ''.
+function! zaxis#picker#note(S, item) abort
+  if !get(a:S.opts, 'stuck', 0)
+    return ''
+  endif
+  let notes = get(get(a:S, 'stuck', {}), 'notes', {})
+  return type(notes) == v:t_dict ? s:str(notes, s:str(a:item, 'id')) : ''
 endfunction
 
 " Actions --------------------------------------------------------------------
@@ -531,6 +566,11 @@ function! s:on_result(S, token, res, ...) abort
     let S.items = type(snippets) == v:t_list ? filter(copy(snippets), 'type(v:val) == v:t_dict') : []
     let errors = get(a:res, 'errors', [])
     let S.errors = type(errors) == v:t_list ? filter(copy(errors), 'type(v:val) == v:t_dict') : []
+    let st = get(a:res, 'stuck', {})
+    let S.stuck = type(st) == v:t_dict ? st : {}
+    if s:str(S.stuck, 'fallback') !=# ''
+      call s:msg('zaxis: ' . S.stuck.fallback, 'WarningMsg')
+    endif
     if !empty(S.items) && !empty(S.errors)
       call s:msg('zaxis: ' . join(map(copy(S.errors), 's:str(v:val, "source") . ": " . s:str(v:val, "error")'), '; '), 'WarningMsg')
     endif
@@ -545,6 +585,7 @@ function! s:load(S) abort
   let S.items = []
   let S.error = ''
   let S.errors = []
+  let S.stuck = {}
   call s:render_list(S)
   let S.token += 1
   let Done = function('s:on_result', [S, S.token])

@@ -21,11 +21,13 @@ import (
 	"zaxis/internal/httpcache"
 	"zaxis/internal/lang"
 	"zaxis/internal/license"
+	"zaxis/internal/localmodel"
 	"zaxis/internal/query"
 	"zaxis/internal/source"
 	"zaxis/internal/source/github"
 	"zaxis/internal/source/stackoverflow"
 	"zaxis/internal/source/web"
+	"zaxis/internal/stuck"
 
 	"github.com/anthropics/anthropic-sdk-go/v2"
 )
@@ -44,6 +46,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "search":
 		return search(args[1:], stdout, stderr)
+	case "check-model":
+		return checkModel(args[1:], stdout, stderr)
 	case "version", "--version":
 		fmt.Fprintln(stdout, "zaxis", version)
 		return 0
@@ -60,6 +64,8 @@ func usage(w io.Writer) {
 Usage:
   zaxis search [flags] <question>
   zaxis <question>            same as search
+  zaxis check-model [--model-url <url>] [--model <name>] [--json]
+                              load the local model for --stuck and say whether it answers
   zaxis version
 
 Flags (they can go anywhere; put the question after -- if it starts with -):
@@ -79,6 +85,15 @@ Flags (they can go anywhere; put the question after -- if it starts with -):
                      search fit your code: the libraries it uses near the cursor
                      and the function you're in. The code stays on your computer.
   --cursor <line>    the cursor's line in that file, from 1
+  --stuck            "I'm stuck here": a model on your own computer reads the code
+                     near the cursor (from --context) and the question, suggests
+                     searches, and puts the snippets that fit your code first. It
+                     never writes or changes code. Off unless you pass it.
+  --model-url <url>  the local model's OpenAI-compatible API (default
+                     http://localhost:11434/v1, Ollama; LM Studio :1234/v1,
+                     llama-server :8080/v1). Must be this computer or your network.
+  --model <name>     the local model (default gemma3:4b)
+  --model-timeout <d> give up on the local model after this, per step (default 20s)
   --no-cache         don't read or write the response cache
   --timeout <d>      give up on slow sources (default 15s, 30s with web, 90s with claude)
 
@@ -92,10 +107,15 @@ Environment:
   ANTHROPIC_API_KEY         for --engine claude, unless you signed in with "ant auth login"
   ZAXIS_WEB_MODEL           Claude model for --engine claude (default claude-opus-5-5)
   ZAXIS_WEB_EFFORT          low (default), medium, high, xhigh or max
+  ZAXIS_LOCAL_URL           same as --model-url
+  ZAXIS_LOCAL_MODEL         same as --model
+  ZAXIS_LOCAL_TIMEOUT       same as --model-timeout
 
-No AI model is used unless you pick --engine claude. Whatever finds the pages,
-zaxis downloads each page and copies the code from it itself, so every
-snippet is exactly what its page shows.
+No AI model is used unless you pick --engine claude or pass --stuck. Whatever
+finds the pages, zaxis downloads each page and copies the code from it itself,
+so every snippet is exactly what its page shows. With --stuck, your code goes
+only to the model on your computer; a search phrasing it suggests is dropped if
+it uses a name, string or number from your code.
 `)
 }
 
@@ -114,6 +134,10 @@ func search(args []string, stdout, stderr io.Writer) int {
 	engineName := fs.String("engine", "", "")
 	contextFile := fs.String("context", "", "")
 	cursor := fs.Int("cursor", 0, "")
+	stuckMode := fs.Bool("stuck", false, "")
+	modelURL := fs.String("model-url", "", "")
+	modelName := fs.String("model", "", "")
+	modelTimeout := fs.Duration("model-timeout", 0, "")
 
 	words, err := parseInterspersed(fs, args)
 	if err != nil {
@@ -130,10 +154,25 @@ func search(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
+	// The local model is checked first: an address off this computer is a
+	// mistake to stop at, before anything is read or searched.
+	var model *localmodel.Client
+	if *stuckMode {
+		model, err = localmodel.New(firstNonEmpty(*modelURL, os.Getenv("ZAXIS_LOCAL_URL")), firstNonEmpty(*modelName, os.Getenv("ZAXIS_LOCAL_MODEL")))
+		if err != nil {
+			fmt.Fprintln(stderr, "zaxis: --stuck:", err)
+			return 2
+		}
+		if *modelTimeout <= 0 {
+			*modelTimeout, _ = time.ParseDuration(os.Getenv("ZAXIS_LOCAL_TIMEOUT"))
+		}
+	}
+
 	l, _ := lang.Lookup(*langName)
 	q := source.Query{Text: text, Keywords: query.Keywords(text, l.Words()), Lang: l}
+	var code string
 	if *contextFile != "" {
-		code, err := readContext(*contextFile)
+		code, err = readContext(*contextFile)
 		if err != nil {
 			fmt.Fprintln(stderr, "zaxis: --context:", err)
 			return 2
@@ -161,7 +200,7 @@ func search(args []string, stdout, stderr io.Writer) int {
 			names = append(names, "web")
 		}
 	}
-	var sources []source.Source
+	var sources, notWeb []source.Source
 	usesWeb, usesAI := false, false
 	for _, name := range names {
 		switch strings.TrimSpace(strings.ToLower(name)) {
@@ -194,21 +233,48 @@ func search(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
+	for _, s := range sources {
+		if s.Name() != "web" {
+			notWeb = append(notWeb, s)
+		}
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	eng := &engine.Engine{Sources: sources, Timeout: *timeout}
-	res := eng.Search(ctx, q, engine.Options{Limit: *limit, License: filter})
+	var out output
+	if model != nil {
+		// Search engines pause a computer that asks too often, so the web
+		// gets the question and the model's first phrasing only.
+		few := &engine.Engine{Sources: notWeb, Timeout: *timeout}
+		search := func(ctx context.Context, q source.Query, i int) engine.Result {
+			e := eng
+			if i >= 2 {
+				e = few
+			}
+			return e.Search(ctx, q, engine.Options{License: filter})
+		}
+		res, rep := stuck.Run(ctx, model, stuck.Input{Question: text, Lang: l, Code: code, Cursor: *cursor, Context: q.Context},
+			search, stuck.Options{Model: model.Model, Timeout: *modelTimeout, Limit: *limit})
+		out = output{Result: res, Stuck: &rep}
+	} else {
+		out = output{Result: eng.Search(ctx, q, engine.Options{Limit: *limit, License: filter})}
+	}
+	res := out.Result
 
 	if *asJSON {
 		enc := json.NewEncoder(stdout)
 		enc.SetEscapeHTML(false)
-		if err := enc.Encode(res); err != nil {
+		if err := enc.Encode(out); err != nil {
 			fmt.Fprintln(stderr, "zaxis:", err)
 			return 1
 		}
 		return 0
 	}
-	printText(stdout, res)
+	if out.Stuck != nil {
+		printStuck(stdout, *out.Stuck)
+	}
+	printText(stdout, res, out.notes())
 	if ghToken == "" && strings.TrimSpace(*sourceList) == "" {
 		fmt.Fprintln(stdout, "Tip: add --web to search docs, tutorials and blogs too, and set GITHUB_TOKEN to search GitHub.")
 	}
@@ -238,7 +304,40 @@ func parseInterspersed(fs *flag.FlagSet, args []string) ([]string, error) {
 	}
 }
 
-func printText(w io.Writer, res engine.Result) {
+// output is what `zaxis search --json` prints: the results, and with
+// --stuck what the local model added, kept apart from every snippet.
+type output struct {
+	engine.Result
+	Stuck *stuck.Report `json:"stuck,omitempty"`
+}
+
+func (o output) notes() map[string]string {
+	if o.Stuck == nil {
+		return nil
+	}
+	return o.Stuck.Notes
+}
+
+// printStuck says what the local model made of the situation, marked as
+// the model's words.
+func printStuck(w io.Writer, rep stuck.Report) {
+	if rep.Summary != "" {
+		fmt.Fprintf(w, "Local model (%s): %s\n", rep.Model, rep.Summary)
+	}
+	if len(rep.Constraints) > 0 {
+		fmt.Fprintf(w, "   it should: %s\n", strings.Join(rep.Constraints, "; "))
+	}
+	fmt.Fprintf(w, "   searched: %s\n", strings.Join(rep.Searched, " | "))
+	for _, d := range rep.Dropped {
+		fmt.Fprintf(w, "   kept on this computer: %q (%s)\n", d.Phrasing, d.Reason)
+	}
+	if rep.Fallback != "" {
+		fmt.Fprintf(w, "   %s\n", rep.Fallback)
+	}
+	fmt.Fprintln(w)
+}
+
+func printText(w io.Writer, res engine.Result, notes map[string]string) {
 	for i, s := range res.Snippets {
 		meta := []string{s.License.Short(), s.Source}
 		switch s.Source {
@@ -255,7 +354,11 @@ func printText(w io.Writer, res engine.Result) {
 			code = s.Paste
 			meta = append(meta, "console session, prompts removed")
 		}
-		fmt.Fprintf(w, "── %d. %s\n   %s\n   %s\n\n", i+1, s.Title, strings.Join(meta, " · "), s.Attribution)
+		fmt.Fprintf(w, "── %d. %s\n   %s\n   %s\n", i+1, s.Title, strings.Join(meta, " · "), s.Attribution)
+		if note := notes[s.ID]; note != "" {
+			fmt.Fprintf(w, "   ✦ the local model's note: %s\n", note)
+		}
+		fmt.Fprintln(w)
 		if s.TextBefore != "" {
 			fmt.Fprintf(w, "%s\n\n", quote(s.TextBefore))
 		}
@@ -276,6 +379,54 @@ func printText(w io.Writer, res engine.Result) {
 // for part of it.
 func quote(text string) string {
 	return "   │ " + strings.ReplaceAll(text, "\n", "\n   │ ")
+}
+
+// checkModel loads the local model and says whether it answers. Editors
+// run it when "I'm stuck here" opens, so the model is in memory by the time
+// the question is typed.
+func checkModel(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("check-model", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() { usage(stderr) }
+	modelURL := fs.String("model-url", "", "")
+	modelName := fs.String("model", "", "")
+	timeout := fs.Duration("timeout", 2*time.Minute, "") // a first load from disk can be slow
+	asJSON := fs.Bool("json", false, "")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	type status struct {
+		OK    bool   `json:"ok"`
+		URL   string `json:"url,omitempty"`
+		Model string `json:"model,omitempty"`
+		MS    int64  `json:"ms"`
+		Error string `json:"error,omitempty"`
+	}
+	var st status
+	m, err := localmodel.New(firstNonEmpty(*modelURL, os.Getenv("ZAXIS_LOCAL_URL")), firstNonEmpty(*modelName, os.Getenv("ZAXIS_LOCAL_MODEL")))
+	if err == nil {
+		st.URL, st.Model = m.BaseURL, m.Model
+		ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+		start := time.Now()
+		err = m.Ping(ctx)
+		cancel()
+		st.MS = time.Since(start).Milliseconds()
+	}
+	st.OK = err == nil
+	if err != nil {
+		st.Error = err.Error()
+	}
+	if *asJSON {
+		json.NewEncoder(stdout).Encode(st)
+	} else if st.OK {
+		fmt.Fprintf(stdout, "%s at %s answered in %.1fs\n", st.Model, st.URL, float64(st.MS)/1000)
+	} else {
+		fmt.Fprintln(stderr, "zaxis:", st.Error)
+	}
+	if !st.OK {
+		return 1
+	}
+	return 0
 }
 
 // readContext reads the file being edited, or stdin for "-". Only the

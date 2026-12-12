@@ -282,5 +282,53 @@ With RESULT `wait', the answer waits in `zaxis-test--callbacks'."
     (should-not (car got))
     (should (string-match-p "couldn't run zaxis-no-such-program.*zaxis-command" (cadr got)))))
 
+(defconst zaxis-test--note "print('model') keeps your recursion")
+
+(defun zaxis-test--stuck-result ()
+  "The fixture with what `zaxis --stuck' adds: the local model's report."
+  (append zaxis-test--fixture
+          `((stuck (model . "gemma3:4b")
+                   (summary . "recursive fib(n) without a cache; asks how to make it fast")
+                   (notes (so:1:1 . ,zaxis-test--note))))))
+
+(ert-deftest zaxis-test-stuck-shows-the-models-words-apart-from-the-code ()
+  (zaxis-test--with-buffer ""
+    (let* ((result (zaxis-test--stuck-result))
+           (S (zaxis--open (list :query "make fib fast" :lang "python" :target (current-buffer) :stuck t
+                                 :fetch (lambda (_license cb) (funcall cb result nil) nil))))
+           (header (with-current-buffer (zaxis--session-list-buf S) header-line-format))
+           (code (zaxis-test--text (zaxis--session-prev-buf S))))
+      (should (string-match-p "✦ local model: recursive fib(n) without a cache" header))
+      (should (string-match-p (regexp-quote (concat "✦ local model: " zaxis-test--note)) code))
+      (with-current-buffer (zaxis--session-prev-buf S)
+        (goto-char (point-min))
+        (search-forward "✦ local model")
+        (should (eq (get-text-property (match-beginning 0) 'font-lock-face) 'zaxis-model)))
+      (zaxis-insert)
+      (should (equal (zaxis-test--lines (current-buffer))
+                     '("# Source: https://stackoverflow.com/a/1 by ann (license: CC-BY-SA-4.0)"
+                       "xs[::-1]" "# [3, 2, 1]"))))))
+
+(ert-deftest zaxis-test-plain-search-has-no-model-heading ()
+  (zaxis-test--with-buffer ""
+    (let* ((result (zaxis-test--stuck-result))
+           (S (zaxis--open (list :query "reverse a list" :lang "python" :target (current-buffer)
+                                 :fetch (lambda (_license cb) (funcall cb result nil) nil)))))
+      (should (string-match-p "\\` reverse a list · 2 results"
+                              (with-current-buffer (zaxis--session-list-buf S) header-line-format)))
+      (should-not (string-match-p "local model" (zaxis-test--text (zaxis--session-prev-buf S)))))))
+
+(ert-deftest zaxis-test-stuck-args-and-opt-in ()
+  (let ((zaxis-limit 30) (zaxis-web nil)
+        (zaxis-local-model "m") (zaxis-local-model-url "http://localhost:1234/v1") (zaxis-local-model-timeout 9))
+    (should (equal (zaxis--args "make fib fast" "python" "any" 3 t)
+                   '("search" "--json" "--limit" "30" "--license" "any" "--lang" "python"
+                     "--context" "-" "--cursor" "3"
+                     "--stuck" "--model-url" "http://localhost:1234/v1" "--model" "m" "--model-timeout" "9s"
+                     "--" "make fib fast")))
+    (should-not (member "--stuck" (zaxis--args "q" "python" "any" 3))))
+  (let ((zaxis-local-model nil))
+    (should-error (zaxis-stuck "make fib fast") :type 'user-error)))
+
 (provide 'zaxis-test)
 ;;; zaxis-test.el ends here

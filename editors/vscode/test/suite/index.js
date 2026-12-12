@@ -125,6 +125,103 @@ async function tests() {
   check(top && /pandas|dataframe|df\./i.test(top.title + top.code), `first answer is about pandas: ${top && top.title}`);
   check(fourth.picker.rendered.context === 'Fitted to your code: uses pandas, in load_orders()', `the panel says so: “${fourth.picker.rendered.context}”`);
   await fourth.picker.handle({ type: 'close' });
+
+  await stuckTests(cfg);
+}
+
+/**
+ * A stand-in for Ollama's OpenAI-compatible API: it reads the situation,
+ * then picks the second result with a note that tries to look like code.
+ */
+function fakeModel() {
+  const http = require('http');
+  const seen = [];
+  const plan = {
+    summary: 'recursive fib(n) without a cache; asks how to make it fast',
+    queries: ['python memoize recursive function', 'acme ledger fib'],
+    constraints: ['keep it recursive'],
+  };
+  const NOTE = "print('model text') # keeps your recursion";
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      const r = JSON.parse(body || '{}');
+      const step = (r.response_format && r.response_format.json_schema && r.response_format.json_schema.name) || 'ping';
+      seen.push({ step, prompt: (r.messages || []).map((m) => m.content).join('\n') });
+      // Ranking: only the second result helps, so it goes first even after
+      // zaxis fuses the model's order with the searches' (a mere swap of the
+      // first two would be a tie, and the searches' order would stay).
+      const content = step === 'situation' ? JSON.stringify(plan)
+        : step === 'ranking' ? JSON.stringify({ order: [1], why: [NOTE] }) : 'OK';
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }] }));
+    });
+  });
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ server, seen, plan, NOTE, port: server.address().port })));
+}
+
+async function stuckTests(cfg) {
+  check(cfg.get('localModel.enabled') === false, 'the local model is off by default');
+  const commands = await vscode.commands.getCommands(true);
+  check(commands.includes('zaxis.stuck'), '“I\'m stuck here…” is registered');
+
+  const fake = await fakeModel();
+  const G = vscode.ConfigurationTarget.Global;
+  await cfg.update('localModel.enabled', true, G);
+  await cfg.update('localModel.url', `http://127.0.0.1:${fake.port}/v1`, G);
+  await cfg.update('localModel.name', 'fake-coder', G);
+  await cfg.update('webSearch', 'off', G); // the model is fake; Stack Overflow is enough to rank
+  try {
+    const code = '# far away: ACME_SECRET_TOKEN\n' + '\n'.repeat(200)
+      + 'import sys\n\ndef fib(n):\n    if n < 2:\n        return n\n    return fib(n - 1) + fib(n - 2)\n';
+    const doc = await vscode.workspace.openTextDocument({ language: 'python', content: code });
+    const editor = await vscode.window.showTextDocument(doc, vscode.ViewColumn.One);
+    editor.selection = new vscode.Selection(206, 4, 206, 4);
+    const picker = await vscode.commands.executeCommand('zaxis.stuck', { question: "I'm stuck making my fibonacci fast" });
+    await picker.done;
+    const count = () => Object.values(picker.groups).reduce((n, g) => n + g.snippets.length, 0);
+    await waitFor('the stuck results', () => picker.rendered && picker.rendered.count === count() && count() > 1);
+
+    const situation = fake.seen.find((s) => s.step === 'situation');
+    check(picker.mode === 'stuck' && Boolean(picker.stuckReport), `stuck mode with a report: ${JSON.stringify(picker.stuckReport && picker.stuckReport.timings)}`);
+    check(situation && /def fib\(n\)/.test(situation.prompt), 'the model read the function at the cursor');
+    check(situation && !situation.prompt.includes('ACME_SECRET_TOKEN'), 'the model was not sent code far from the cursor');
+    check(fake.seen.some((s) => s.step === 'ranking'), 'the model ranked the results');
+    const rep = picker.stuckReport;
+    check(rep.searched.includes('python memoize recursive function') && !rep.searched.includes('acme ledger fib'),
+      `searched ${JSON.stringify(rep.searched)}; kept on this computer ${JSON.stringify(rep.dropped)}`);
+    check(picker.rendered.context.includes(fake.plan.summary) && picker.rendered.context.includes('Local model · fake-coder'),
+      `the header shows the model's summary as the model's: “${picker.rendered.context}”`);
+    const shown = snippets(picker);
+    check(picker.rendered.note === fake.NOTE && rep.notes[shown[0].id] === fake.NOTE, `the first result carries the model's note: “${picker.rendered.note}”`);
+
+    // Insert the result the model put first: its code and credit go in, the note doesn't.
+    const top = shown[0];
+    await picker.handle({ type: 'insert', id: top.id });
+    await waitFor('the insert', () => doc.getText().length > code.length);
+    const text = doc.getText();
+    check(text.includes((top.paste || top.code).split('\n')[0]) && text.includes(top.attribution), 'the code and its credit line went in');
+    check(!text.includes('model text') && !text.includes(fake.plan.summary), 'nothing the model wrote went into the file');
+
+    // No model running: the usual results, and the header says why.
+    await cfg.update('localModel.url', 'http://127.0.0.1:9/v1', G);
+    const again = await vscode.commands.executeCommand('zaxis.stuck', { question: 'make fib fast' });
+    await again.done;
+    await waitFor('the fallback', () => again.rendered && again.stuckReport && again.rendered.count > 0);
+    check(/couldn't help/.test(again.stuckReport.fallback) && again.rendered.context.includes("couldn't help"),
+      `without a model: the usual results, and the header says so: “${again.stuckReport.fallback}”`);
+    await again.handle({ type: 'close' });
+
+    // The plain search is untouched: no model, no stuck report.
+    const before = fake.seen.length;
+    const plain = await ask('bubble sort', '', 0, 0);
+    check(plain.picker.mode === 'search' && !plain.picker.stuckReport && fake.seen.length === before, 'the plain search never asks the model');
+    await plain.picker.handle({ type: 'close' });
+  } finally {
+    fake.server.close();
+    for (const k of ['localModel.enabled', 'localModel.url', 'localModel.name', 'webSearch']) await cfg.update(k, undefined, G);
+  }
 }
 
 exports.run = async function run() {

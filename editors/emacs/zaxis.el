@@ -67,6 +67,29 @@ point is in.  The code stays on your computer; at most a library's name
 goes into a search."
   :type 'boolean)
 
+(defcustom zaxis-local-model nil
+  "\"I'm stuck here\" (`zaxis-stuck'), an optional AI mode.
+A model running on your own computer (Ollama, LM Studio or
+llama-server) reads the code around point and your question, and puts
+the snippets that fit your code first.  It never writes code, and your
+code goes only to that model.  nil: off.  t: the default model.  A
+string: the model's name, such as \"qwen2.5-coder:7b\"."
+  :type '(choice (const :tag "Off" nil) (const :tag "Default model" t) (string :tag "Model")))
+
+(defcustom zaxis-local-model-url nil
+  "The local model's OpenAI-compatible API, or nil for Ollama's.
+Ollama: http://localhost:11434/v1, LM Studio: http://localhost:1234/v1,
+llama-server: http://localhost:8080/v1.  It must be this computer or
+your own network."
+  :type '(choice (const :tag "Ollama" nil) string))
+
+(defcustom zaxis-local-model-timeout 20
+  "Seconds to wait for the local model at each step."
+  :type 'integer)
+
+(defface zaxis-model '((t :inherit font-lock-doc-face))
+  "The local model's words in `zaxis-stuck': never part of the code.")
+
 (defface zaxis-free '((t :inherit success))
   "License kinds that ask little: public domain and permissive.")
 (defface zaxis-share '((t :inherit warning))
@@ -86,7 +109,7 @@ goes into a search."
     ("copyleft" . zaxis-restricted) ("none" . zaxis-restricted)))
 
 (cl-defstruct (zaxis--session (:constructor zaxis--make-session))
-  query lang license credit target marker fetch
+  query lang license credit target marker fetch stuck report
   items errors loading (token 0) process closed shown
   list-buf prev-buf list-win prev-win)
 
@@ -98,9 +121,10 @@ goes into a search."
 (defun zaxis--command ()
   (if (stringp zaxis-command) (list zaxis-command) (copy-sequence zaxis-command)))
 
-(defun zaxis--args (query lang license &optional cursor)
+(defun zaxis--args (query lang license &optional cursor stuck)
   "The arguments of `zaxis search' for QUERY in LANG under LICENSE.
-With CURSOR, the buffer goes to zaxis on stdin to fit the results."
+With CURSOR, the buffer goes to zaxis on stdin to fit the results.
+With STUCK, the local model reads it too (see `zaxis-stuck')."
   (append (list "search" "--json"
                 "--limit" (number-to-string zaxis-limit)
                 "--license" license)
@@ -108,7 +132,24 @@ With CURSOR, the buffer goes to zaxis on stdin to fit the results."
           (cond ((stringp zaxis-web) (list "--engine" zaxis-web))
                 (zaxis-web (list "--web")))
           (when cursor (list "--context" "-" "--cursor" (number-to-string cursor)))
+          (when stuck
+            (append (list "--stuck") (zaxis--model-args)
+                    (when (and (integerp zaxis-local-model-timeout) (> zaxis-local-model-timeout 0))
+                      (list "--model-timeout" (format "%ds" zaxis-local-model-timeout)))))
           (list "--" query)))
+
+(defun zaxis--model-args ()
+  "The local model's address and name, as zaxis takes them."
+  (append (when (stringp zaxis-local-model-url) (list "--model-url" zaxis-local-model-url))
+          (when (stringp zaxis-local-model) (list "--model" zaxis-local-model))))
+
+(defun zaxis--warm ()
+  "Load the local model in the background while the question is typed.
+A first load from disk can be slow."
+  (ignore-errors
+    (make-process :name "zaxis-warm" :noquery t :connection-type 'pipe
+                  :command (append (zaxis--command) (list "check-model" "--json") (zaxis--model-args))
+                  :buffer nil :sentinel #'ignore)))
 
 (defun zaxis--parse (text)
   (if (fboundp 'json-parse-string)
@@ -344,7 +385,7 @@ mustn't start any."
                       (zaxis--faced src 'shadow) " " (string-trim-right title)))))))
       (setq header-line-format
             (format " %s · %s · license: %s"
-                    (zaxis--session-query S)
+                    (zaxis--heading S)
                     (cond ((zaxis--session-loading S) "searching")
                           (t (format "%d results" (length items))))
                     (zaxis--session-license S)))
@@ -353,6 +394,26 @@ mustn't start any."
         (set-window-point (zaxis--session-list-win S) (point-min)))))
   (setf (zaxis--session-shown S) 'none)
   (zaxis--render-preview S))
+
+(defun zaxis--heading (S)
+  "The question, or in `zaxis-stuck' what the local model made of it."
+  (let* ((report (zaxis--session-report S))
+         (summary (and report (zaxis--get report 'summary))))
+    ;; `face', not `font-lock-face': this goes in the header line.
+    (cond ((not (zaxis--session-stuck S)) (zaxis--session-query S))
+          ((zaxis--session-loading S)
+           (propertize "✦ local model: reading your code" 'face 'zaxis-model))
+          ((and summary (not (string-empty-p summary)))
+           (concat (propertize "✦ local model: " 'face 'zaxis-model) summary))
+          (t (zaxis--session-query S)))))
+
+(defun zaxis--note (S item)
+  "The local model's note on why ITEM fits, or nil."
+  (let* ((notes (alist-get 'notes (zaxis--session-report S)))
+         (id (zaxis--get item 'id))
+         (note (and (zaxis--session-stuck S) (listp notes) (not (string-empty-p id))
+                    (alist-get (intern id) notes))))
+    (and (stringp note) (not (string-empty-p note)) note)))
 
 (defun zaxis--render-preview (S)
   (let ((item (zaxis--current S))
@@ -379,6 +440,12 @@ mustn't start any."
               (unless (equal (zaxis--code item) (zaxis--get item 'code))
                 (setq src (concat src "  · console session: prompts left out")))
               (insert (zaxis--faced src 'shadow) "\n\n"))
+            ;; The local model's note: its words, never the code's.
+            (let ((note (zaxis--note S item)))
+              (when note
+                (dolist (l (zaxis--wrap (concat "✦ local model: " note) width))
+                  (insert (zaxis--faced l 'zaxis-model) "\n"))
+                (insert "\n")))
             (let ((before (zaxis--get item 'text_before))
                   (after (zaxis--get item 'text_after)))
               (unless (string-empty-p before)
@@ -412,7 +479,8 @@ mustn't start any."
   (let ((token (cl-incf (zaxis--session-token S))))
     (setf (zaxis--session-loading S) t
           (zaxis--session-items S) nil
-          (zaxis--session-errors S) nil)
+          (zaxis--session-errors S) nil
+          (zaxis--session-report S) nil)
     (zaxis--render-list S)
     (setf (zaxis--session-process S)
           (funcall (zaxis--session-fetch S) (zaxis--session-license S)
@@ -425,17 +493,21 @@ mustn't start any."
     (setf (zaxis--session-loading S) nil
           (zaxis--session-process S) nil
           (zaxis--session-items S) (and result (alist-get 'snippets result))
+          (zaxis--session-report S) (and result (alist-get 'stuck result))
           (zaxis--session-errors S)
           (if err
               (list (list (cons 'source "zaxis") (cons 'error err)))
             (alist-get 'errors result)))
     (when err (message "zaxis: %s" err))
+    (let ((fallback (zaxis--get (zaxis--session-report S) 'fallback)))
+      (unless (or err (string-empty-p fallback)) (message "zaxis: %s" fallback)))
     (zaxis--render-list S)))
 
 (defun zaxis--open (opts)
   "Open the picker.  OPTS is a plist: :query :lang :license :credit
-:target (the buffer to insert into) :point and :fetch, a function of a
-license and a callback that runs the search."
+:target (the buffer to insert into) :point, :stuck (non-nil for
+`zaxis-stuck') and :fetch, a function of a license and a callback that
+runs the search."
   (when (and zaxis--last (not (zaxis--session-closed zaxis--last)))
     (zaxis--close zaxis--last))
   (let* ((target (plist-get opts :target))
@@ -444,6 +516,7 @@ license and a callback that runs the search."
              :lang (plist-get opts :lang)
              :license (or (plist-get opts :license) zaxis-license)
              :credit (or (plist-get opts :credit) zaxis-credit)
+             :stuck (plist-get opts :stuck)
              :target target
              :marker (with-current-buffer target
                        (copy-marker (or (plist-get opts :point) (point))))
@@ -639,6 +712,10 @@ With a one-line region, the region is the question."
            (if (and region (not (string-empty-p region)) (not (string-match-p "\n" region)))
                region
              (read-string "Find code: ")))))
+  (zaxis--start query nil))
+
+(defun zaxis--start (query stuck)
+  "Search for QUERY from the current buffer; with STUCK, as `zaxis-stuck'."
   (when (string-empty-p (string-trim query))
     (user-error "zaxis: ask a question, such as \"reverse a list\""))
   ;; Asked from inside the picker: the new search is for the same file.
@@ -646,14 +723,34 @@ With a one-line region, the region is the question."
     (let ((marker (zaxis--session-marker zaxis--this)))
       (set-buffer (zaxis--session-target zaxis--this))
       (goto-char marker)))
-  (let* ((lang (zaxis--lang))
-         (code (when zaxis-context
+  ;; `zaxis-stuck' is asked to read the code, so it does even with
+  ;; `zaxis-context' off.
+  (let* ((read (or zaxis-context stuck))
+         (lang (zaxis--lang))
+         (code (when read
                  (buffer-substring-no-properties (point-min) (min (point-max) (+ (point-min) 2000000)))))
-         (cursor (when zaxis-context (line-number-at-pos))))
+         (cursor (when read (line-number-at-pos))))
     (zaxis--open
-     (list :query query :lang lang :target (current-buffer) :point (point)
+     (list :query query :lang lang :target (current-buffer) :point (point) :stuck stuck
            :fetch (lambda (license callback)
-                    (zaxis--fetch (zaxis--args query lang license cursor) code callback))))))
+                    (zaxis--fetch (zaxis--args query lang license cursor stuck) code callback))))))
+
+;;;###autoload
+(defun zaxis-stuck (query)
+  "I'm stuck here: find published code that fits the code around point.
+A model running on your own computer reads that code and QUERY (the
+step you're stuck on), suggests searches, and puts the snippets that fit
+first, with a short note on why.  It never writes or changes code.  Off
+until you set `zaxis-local-model'."
+  (interactive
+   (progn
+     (unless zaxis-local-model
+       (user-error "zaxis: `zaxis-stuck' uses a model running on your own computer (Ollama, LM Studio or llama-server). Turn it on with (setq zaxis-local-model t)"))
+     (zaxis--warm)
+     (list (read-string "Stuck on which step? "))))
+  (unless zaxis-local-model
+    (user-error "zaxis: set `zaxis-local-model' to use `zaxis-stuck'"))
+  (zaxis--start query t))
 
 (provide 'zaxis)
 ;;; zaxis.el ends here

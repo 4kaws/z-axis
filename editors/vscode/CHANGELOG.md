@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.4
+
+- **I'm stuck here…** (**Ctrl+Alt+Shift+Z**; optional, off by default): a model running on your
+  own computer reads the code around the cursor and your question, searches
+  for the missing step and puts the snippets that fit your code first. It
+  never writes code; snippets go in exactly as published, with their credit.
+
 ## 0.1.3
 
 - Also on Open VSX, for VSCodium, Cursor and Windsurf. The packages are now
